@@ -1,0 +1,9 @@
+# Strings that look personal to script/check_public.sh but are meant to be public.
+# One extended regular expression per line (grep -E and sed -E syntax, no "~").
+# Each match is masked before the checks run, so the rest of its line is still checked.
+design\.kelsy\.onehertz(\.dev)?
+kelsy\.design
+[A-Za-z0-9._%+-]+@users\.noreply\.github\.com
+noreply@(github|anthropic)\.com
+[A-Za-z0-9._%+-]+@example\.(com|org)
+/Users/Shared

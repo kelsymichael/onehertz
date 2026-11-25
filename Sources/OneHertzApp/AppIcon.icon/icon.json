@@ -1,0 +1,199 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:0.96078,0.96078,0.95686,1.00000",
+          "srgb:0.92941,0.92941,0.92549,1.00000"
+        ]
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.16863,0.17647,0.19216,1.00000",
+          "srgb:0.10588,0.10980,0.12157,1.00000"
+        ]
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "Tick Dial",
+      "lighting": "combined",
+      "specular": true,
+      "shadow": {
+        "kind": "none",
+        "opacity": 0.0
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.14
+      },
+      "layers": [
+        {
+          "name": "Red Bead",
+          "glass": true,
+          "image-name-specializations": [
+            {
+              "value": "Bead.png"
+            },
+            {
+              "appearance": "tinted",
+              "value": "BeadMono.png"
+            }
+          ]
+        },
+        {
+          "name": "Bead Collar",
+          "image-name": "BeadCollar.png",
+          "glass": true
+        },
+        {
+          "name": "Ring Core",
+          "image-name": "RingCore.png",
+          "glass": true
+        },
+        {
+          "name": "Ring Sleeve",
+          "image-name": "RingSleeve.png",
+          "glass": true
+        },
+        {
+          "name": "Elevation Shadow",
+          "image-name": "DialShadow.png",
+          "glass": false
+        }
+      ]
+    },
+    {
+      "name": "Captured Frames",
+      "lighting": "individual",
+      "specular": true,
+      "shadow": {
+        "kind": "none",
+        "opacity": 0.0
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.34
+      },
+      "layers": [
+        {
+          "name": "Second Ticks",
+          "image-name": "SecondTicks.png",
+          "glass": false
+        },
+        {
+          "name": "Newest Capture",
+          "glass": true,
+          "image-name-specializations": [
+            {
+              "value": "CaptureNewest.png"
+            },
+            {
+              "appearance": "dark",
+              "value": "CaptureNewestDark.png"
+            },
+            {
+              "appearance": "tinted",
+              "value": "CaptureNewestMono.png"
+            }
+          ]
+        },
+        {
+          "name": "Newest Capture Shadow",
+          "image-name": "CaptureNewestShadow.png",
+          "glass": false
+        },
+        {
+          "name": "Previous Capture",
+          "glass": true,
+          "image-name": "CapturePrevious.png"
+        },
+        {
+          "name": "Previous Capture Shadow",
+          "image-name": "CapturePreviousShadow.png",
+          "glass": false
+        },
+        {
+          "name": "Oldest Capture",
+          "glass": true,
+          "image-name": "CaptureOldest.png"
+        },
+        {
+          "name": "Oldest Capture Shadow",
+          "image-name": "CaptureOldestShadow.png",
+          "glass": false
+        }
+      ]
+    },
+    {
+      "name": "Outer Bezel",
+      "specular": false,
+      "shadow": {
+        "kind": "none",
+        "opacity": 0.0
+      },
+      "layers": [
+        {
+          "name": "Satin Rim",
+          "image-name-specializations": [
+            {
+              "value": "FrameRim.png"
+            },
+            {
+              "appearance": "dark",
+              "value": "FrameRimDark.png"
+            }
+          ],
+          "glass": false
+        },
+        {
+          "name": "Tray Recess Shadow",
+          "image-name-specializations": [
+            {
+              "value": "TrayShadow.png"
+            },
+            {
+              "appearance": "dark",
+              "value": "TrayShadowDark.png"
+            }
+          ],
+          "glass": false
+        }
+      ]
+    },
+    {
+      "name": "Dot Grid",
+      "specular": false,
+      "shadow": {
+        "kind": "none",
+        "opacity": 0.0
+      },
+      "layers": [
+        {
+          "name": "Dots",
+          "image-name": "DotGrid.svg",
+          "glass": false,
+          "opacity-specializations": [
+            {
+              "value": 0.5
+            },
+            {
+              "appearance": "dark",
+              "value": 0.25
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared",
+    "circles": [
+      "watchOS"
+    ]
+  }
+}

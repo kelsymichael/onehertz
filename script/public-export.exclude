@@ -1,0 +1,15 @@
+# Paths that script/export_public.sh leaves out of the public copy.
+# One path or folder prefix per line, relative to the repository root.
+
+# Agent research transcripts. Besides the measurements they describe the maintainer's
+# machine, displays, apps, input counts and AI tool usage. The measurement records in
+# live-spike/ and master-bench/ go public with local paths replaced.
+research/2026-11-18/design-lab/
+
+# The app icon's generator and notes, which name another app of the maintainer's whose
+# icon files they reuse.
+research/2026-11-24/app-icon/
+
+# CI runs on a self-hosted runner, which must never run pull requests from a public fork.
+# Give the public repository its own workflow first (docs/RELEASING.md, "Public CI").
+.github/workflows/ci.yml

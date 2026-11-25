@@ -1,0 +1,119 @@
+# onehertz
+
+A native macOS recorder that takes one full-resolution screen capture per second and
+encodes it straight into a movie, with context about what was on screen. The reference
+point is Hustl, which stores a PNG per second and encodes afterwards.
+
+## Commands
+
+- `swift build` builds the `OneHertzCore` library and the `hz` command.
+- `swift test` runs the unit tests (Swift Testing).
+- `swift run hz record --seconds 10 --out <new folder>` records the main display.
+- `swift run hz export <folder> --fps 60` makes a playback copy without re-encoding.
+- `script/build_app.sh [--run]` builds the dev menu-bar app ("OneHertz Dev", bundle id
+  `design.kelsy.onehertz.dev`) into a new `dist/OneHertz-<time>/OneHertz.app` and signs it
+  with the identity in `.local/signing-identity` (git-ignored; a local development
+  certificate, so the Screen Recording grant survives rebuilds). It never reuses or
+  replaces an earlier build; old builds in `dist/` are the maintainer's to remove. It
+  compiles `Sources/OneHertzApp/AppIcon.icon` into the bundle with `xcrun actool`, so it
+  needs Xcode, not only the Command Line Tools. CI runs it on the debug build after the
+  tests.
+- `script/release.sh` makes a public release: `build_app.sh` with `ONEHERTZ_RELEASE=1`
+  ("OneHertz", `design.kelsy.onehertz`, Developer ID, hardened runtime, no local paths in
+  the bundle), then a signed, notarized and stapled `OneHertz.dmg` in a new
+  `dist/release-<version>-<time>/`. It publishes nothing. See `docs/RELEASING.md`.
+- `script/export_public.sh <new folder> --author "..."` makes the scrubbed one-commit copy
+  for the public repository, and `script/check_public.sh <folder> [--history]` looks for
+  private or personal data in any folder. Neither pushes anything.
+
+## Never delete, never overwrite
+
+A test harness that removed "its old output" once erased a folder of originals. In this
+repo:
+
+- No code deletes or overwrites a file. Every output is created new, and an existing
+  path is an error. `noCodeInThisPackageDeletesOrOverwritesFiles` fails the build on
+  `removeItem`, `moveItem`, `cancelWriting`, a `write(to:` without `withoutOverwriting`
+  and similar.
+- New spikes and harnesses live in the scratchpad and run from it, with explicit output
+  paths, and follow the same rule. The 2026-11-18 research sources predate it:
+  `Spike2.swift` and `master-bench/tools/` delete or overwrite their outputs. Read them;
+  do not run them.
+- Source material (captures, exports) is locked with `chflags -R uchg` before anything
+  reads it.
+- The one write into an existing file is `stapler staple` in `script/release.sh`, which
+  adds Apple's notarization ticket to the disk image that same run has just made.
+
+## Privacy and the public copy
+
+This repository is private and keeps its full history. A public copy is a separate
+repository made by `script/export_public.sh`: a fresh one-commit history with research
+paths replaced by placeholders, checked by `script/check_public.sh`. So:
+
+- Nothing personal goes into tracked files, commit messages or PR text: no names, home
+  folder paths, machine names, email addresses, team ids or signing identities. Say "the
+  maintainer", `<local path>`, `<owner>`. The one name that is public is the license
+  holder's, in `LICENSE` and as the author of the public copy's commit, and it goes
+  nowhere else.
+- Personal values live only in git-ignored `.local/`: `signing-identity`,
+  `release-identity` (the Developer ID name holds the team id) and `private-words` (the
+  names `check_public.sh` must never find). Notary credentials stay in the keychain under
+  `onehertz-notary`.
+- Strings meant to be public that look personal (the bundle id on the maintainer's own
+  domain) go in `script/public-allow.txt`; paths that must not be exported go in
+  `script/public-export.exclude`.
+- A public release carries no path from the machine that built it: no
+  `source-root.txt`, a stripped binary, and `release.sh` fails if the bundle holds `$HOME`.
+
+## How the recorder works
+
+- Capture: a ScreenCaptureKit stream on the main display at its pixel size, 10-bit 4:4:4
+  (`xf44`), stream colour space Display P3. The stream never writes: it keeps the newest
+  frame, and a one-second tick writes whatever is newest. So the master has exactly one
+  evenly spaced frame per second, and a still screen repeats its last frame.
+- Master: `master.mov`, hardware HEVC Main 4:4:4 10 at quality 0.75 (falls back to
+  4:2:2 10, then Main, by probing the encoder), keyframe every 60 frames, no frame
+  reordering, real-time timeline, written in 5-second fragments so a kill keeps all but
+  the last few seconds. The Main fallback's colour is unverified and `session.json` says so.
+- Colour: the `xf44` buffers arrive untagged and are BT.601 matrix, full range (measured,
+  see `research/2026-11-18/live-spike/Spike3-results.txt`). The master is tagged
+  P3-D65 / sRGB / BT.601. Do not "correct" the matrix to BT.709.
+- Context: `context.jsonl`, one line per frame with the frontmost app, idle seconds and
+  input counts. No window titles, typed text or URLs.
+- Playback: `hz export` re-times the same compressed frames to 60 or 120 fps.
+- App: `RecorderModel` drives both the menu-bar item and a control window that opens at
+  launch and on reopen (a crowded menu bar, the notch or Bartender can hide a new item).
+  The recordings list reads `~/Movies/onehertz` and only reads.
+- Icon: `AppIcon.icon` is an Icon Composer document (four groups, separate glass and shadow
+  layers, per-appearance images), in the same family as another app icon by the maintainer:
+  the bezel, tray shadow, dot grid and fills are that icon's files. Edit it in Icon
+  Composer, or regenerate it with `research/2026-11-24/app-icon/build_onehertz_icon.py`
+  into a new folder. That research folder names the other app, so it is not exported.
+  `appIconIsACompleteIconComposerDocument` checks the rules Icon Composer enforces without
+  saying why (at most four groups, never a base key beside its `-specializations`), that
+  every image is present at 1024 px, and that no PNG carries text or EXIF metadata.
+
+## Conventions
+
+- Deployment target is macOS 27. The recorder uses macOS 27's `AVAssetWriter` input
+  receivers (`PixelBufferReceiver`, `SampleBufferReceiver`), `AVAssetReader` output
+  providers, `CVReadOnlyPixelBuffer`, and `CMReadySampleBuffer`.
+- `AVAssetReader` / `AVAssetWriter` operations that can block their thread (including
+  `AVAssetReaderOutput.Provider.next()`) run under
+  `withTaskExecutorPreference(BlockingExecutor.shared)`, never straight on Swift's
+  cooperative pool. Swift has one cooperative thread per core; a few blocked reads at once
+  used them all and hung CI on the eight-core mini.
+  `morePlaybackCopiesAtOnceThanCoresAllFinish` hangs if one slips back in.
+- CI runs only on the Mac mini: `runs-on: [self-hosted, mini]`, one job per workflow, a
+  `timeout-minutes`, artifacts only on failure. Never name a hosted runner.
+- CI tests use synthetic frames. They must not capture the screen and must not need
+  `ffmpeg`, which is not on the mini's non-interactive path.
+- Live capture and performance tests run locally on the MacBook. They need Screen
+  Recording permission and the real display.
+- `main` is protected by the required `test` check. Changes land through PRs.
+
+## Research
+
+`research/<date>/` holds dated measurement records and the throwaway sources that
+produced them. They are evidence, not product code: add a new dated folder instead of
+editing an old one.

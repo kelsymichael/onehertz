@@ -1,0 +1,20 @@
+Spike3 results, 2026-11-18, M5 Pro, macOS 27.2.1, built-in 3024x1964 Display P3 panel.
+
+probe (hardware HEVC encoder com.apple.videotoolbox.videoencoder.ave.hevc, 5120x2880 and 3024x1964):
+  HEVC_Main_AutoLevel, HEVC_Main10_AutoLevel, HEVC_Main444_AutoLevel, HEVC_Main44410_AutoLevel,
+  HEVC_Main42210_AutoLevel, HEVC_Monochrome_AutoLevel, HEVC_Monochrome10_AutoLevel, HEVC_MainStill_AutoLevel
+
+writer (AVAssetWriter, HEVC_Main44410_AutoLevel, synthetic xf44 buffers, 8 frames):
+  colour properties P3-D65 / sRGB / BT.601 accepted (canApply true, status completed);
+  ffprobe: Rext, yuv444p10le, range pc, matrix smpte170m, transfer iec61966-2-1, primaries smpte432.
+  With no colour properties in the settings the tags follow the buffer attachments (same result).
+
+matrix (live ScreenCaptureKit, colorSpaceName = displayP3, xf44 vs BGRA of the same screen,
+82 sampled pixels with max(r,g,b) - min(r,g,b) >= 80; mean absolute error in 8-bit levels):
+  BT.601 full range   0.212  (max 0.9)
+  BT.709 full range   6.912  (max 11.6)
+  BT.2020 full range  5.250  (max 10.2)
+  video-range readings: about 14 levels on all pixels
+  Setting SCStreamConfiguration.colorMatrix to 709 did not change the xf44 output (601: 0.219).
+  The xf44 buffers carry no primaries/transfer/matrix attachments; their CGColorSpace attachment is Display P3.
+Conclusion: ScreenCaptureKit xf44 buffers are BT.601 matrix, full range. Tag the master P3-D65 / sRGB / BT.601.
