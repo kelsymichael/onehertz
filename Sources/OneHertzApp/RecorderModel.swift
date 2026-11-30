@@ -27,7 +27,10 @@ final class RecorderModel {
     private(set) var elapsed: TimeInterval = 0
     private(set) var notice: Notice?
     private(set) var recordings: [Recording] = []
+    /// Dev builds: rebuilds the local checkout.
     let updater = AppUpdater()
+    /// Public builds: Sparkle updates from the release feed.
+    let releaseUpdater = ReleaseUpdater()
 
     /// Called when something needs the user's attention while they may not be looking,
     /// such as a recording cut short. The app shows its window.
@@ -149,6 +152,7 @@ final class RecorderModel {
             notice = Notice(text: problem)
             onAttention?()
         }
+        releaseUpdater.recordingDidStop()
     }
 
     private func update() {

@@ -3,6 +3,11 @@
 # repository. Pushes nothing and changes nothing here.
 #
 #   script/export_public.sh <new folder> --author "Name <id+login@users.noreply.github.com>"
+#   script/export_public.sh <new folder> --author "..." --onto <public repository URL or clone>
+#
+# Without --onto the copy is the first commit of a new history. With --onto it is one more
+# commit on top of that repository's main, which is how each later version goes public: the
+# new folder fetches main, and nothing in the repository or clone you name is changed.
 #
 # - Copies the files committed at HEAD (never uncommitted edits), leaving out every path
 #   listed in script/public-export.exclude.
@@ -19,16 +24,18 @@ set -euo pipefail
 set -o noclobber
 
 usage() {
-  echo "usage: $0 <new folder> --author \"Name <id+login@users.noreply.github.com>\" [--any-email]" >&2
+  echo "usage: $0 <new folder> --author \"Name <id+login@users.noreply.github.com>\" [--onto <public repository>] [--any-email]" >&2
   exit 2
 }
 
 DEST=""
 AUTHOR=""
+ONTO=""
 ANY_EMAIL=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --author) [[ $# -ge 2 ]] || usage; AUTHOR="$2"; shift 2 ;;
+    --onto) [[ $# -ge 2 ]] || usage; ONTO="$2"; shift 2 ;;
     --any-email) ANY_EMAIL=1; shift ;;
     -*) usage ;;
     *) [[ -z "$DEST" ]] || usage; DEST="$1"; shift ;;
@@ -122,11 +129,30 @@ fi
 DATE="$(date -u +%Y-%m-%dT12:00:00+0000)"
 git -C "$DEST" init -q -b main
 git -C "$DEST" add -A
-GIT_AUTHOR_NAME="$AUTHOR_NAME" GIT_AUTHOR_EMAIL="$AUTHOR_EMAIL" GIT_AUTHOR_DATE="$DATE" \
-GIT_COMMITTER_NAME="$AUTHOR_NAME" GIT_COMMITTER_EMAIL="$AUTHOR_EMAIL" GIT_COMMITTER_DATE="$DATE" \
-  git -C "$DEST" -c commit.gpgsign=false commit -q \
-    -m "onehertz $VERSION" \
-    -m "The public source of onehertz, version $VERSION. Earlier history stays private."
+if [[ -z "$ONTO" ]]; then
+  GIT_AUTHOR_NAME="$AUTHOR_NAME" GIT_AUTHOR_EMAIL="$AUTHOR_EMAIL" GIT_AUTHOR_DATE="$DATE" \
+  GIT_COMMITTER_NAME="$AUTHOR_NAME" GIT_COMMITTER_EMAIL="$AUTHOR_EMAIL" GIT_COMMITTER_DATE="$DATE" \
+    git -C "$DEST" -c commit.gpgsign=false commit -q \
+      -m "onehertz $VERSION" \
+      -m "The public source of onehertz, version $VERSION. Earlier history stays private."
+else
+  # One more commit on the public history: this copy's files, with the public main as
+  # its parent. Only the new folder is written; the repository named is only read.
+  [[ -d "$ONTO" ]] && ONTO="$(cd "$ONTO" && pwd)"
+  git -C "$DEST" fetch -q "$ONTO" main
+  PARENT="$(git -C "$DEST" rev-parse FETCH_HEAD)"
+  TREE="$(git -C "$DEST" write-tree)"
+  if [[ "$TREE" == "$(git -C "$DEST" rev-parse "$PARENT^{tree}")" ]]; then
+    echo "Nothing to publish: this copy is the same as main in $ONTO." >&2
+    exit 1
+  fi
+  COMMIT="$(GIT_AUTHOR_NAME="$AUTHOR_NAME" GIT_AUTHOR_EMAIL="$AUTHOR_EMAIL" GIT_AUTHOR_DATE="$DATE" \
+    GIT_COMMITTER_NAME="$AUTHOR_NAME" GIT_COMMITTER_EMAIL="$AUTHOR_EMAIL" GIT_COMMITTER_DATE="$DATE" \
+    git -C "$DEST" commit-tree "$TREE" -p "$PARENT" \
+      -m "onehertz $VERSION" \
+      -m "The public source of onehertz at version $VERSION.")"
+  git -C "$DEST" update-ref refs/heads/main "$COMMIT"
+fi
 
 if ! "$ROOT_DIR/script/check_public.sh" "$DEST" --history; then
   echo "The commit in $DEST holds the items above. Do not push it: fix them in this" >&2
@@ -134,9 +160,25 @@ if ! "$ROOT_DIR/script/check_public.sh" "$DEST" --history; then
   exit 1
 fi
 
-cat <<NEXT
+if [[ -z "$ONTO" ]]; then
+  cat <<NEXT
 
 $DEST holds one commit by $AUTHOR_NAME. Look through it, then, when you are ready to publish:
   git -C "$DEST" remote add origin <the new public repository's URL>
   git -C "$DEST" push -u origin main
 NEXT
+else
+  # A clone was named: publish to where that clone publishes.
+  PUSH_URL="$ONTO"
+  if [[ -d "$ONTO" ]]; then
+    PUSH_URL="$(git -C "$ONTO" remote get-url origin 2>/dev/null || echo "<the public repository's URL>")"
+  fi
+  cat <<NEXT
+
+$DEST holds the public history plus one new commit by $AUTHOR_NAME. See what it changes:
+  git -C "$DEST" show --stat main
+then, when you are ready to publish:
+  git -C "$DEST" remote add origin "$PUSH_URL"
+  git -C "$DEST" push -u origin main
+NEXT
+fi

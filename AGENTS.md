@@ -15,15 +15,20 @@ point is Hustl, which stores a PNG per second and encodes afterwards.
   with the identity in `.local/signing-identity` (git-ignored; a local development
   certificate, so the Screen Recording grant survives rebuilds). It never reuses or
   replaces an earlier build; old builds in `dist/` are the maintainer's to remove. It
+  embeds `Sparkle.framework` from the SwiftPM build and signs it inside out (helpers,
+  framework, app; never `--deep`). It
   compiles `Sources/OneHertzApp/AppIcon.icon` into the bundle with `xcrun actool`, so it
   needs Xcode, not only the Command Line Tools. CI runs it on the debug build after the
   tests.
 - `script/release.sh` makes a public release: `build_app.sh` with `ONEHERTZ_RELEASE=1`
   ("OneHertz", `design.kelsy.onehertz`, Developer ID, hardened runtime, no local paths in
-  the bundle), then a signed, notarized and stapled `OneHertz.dmg` in a new
-  `dist/release-<version>-<time>/`. It publishes nothing. See `docs/RELEASING.md`.
+  the bundle, the update feed URL and EdDSA public key in Info.plist), then a signed,
+  notarized and stapled `OneHertz.dmg` and an EdDSA-signed `appcast.xml` in a new
+  `dist/release-<version>-<time>/`. It needs `docs/releases/<version>.md`. It publishes
+  nothing. See `docs/RELEASING.md`.
 - `script/export_public.sh <new folder> --author "..."` makes the scrubbed one-commit copy
-  for the public repository, and `script/check_public.sh <folder> [--history]` looks for
+  for the public repository (with `--onto <public repository>`, the next commit on top of
+  its history), and `script/check_public.sh <folder> [--history]` looks for
   private or personal data in any folder. Neither pushes anything.
 
 ## Never delete, never overwrite
@@ -41,8 +46,9 @@ repo:
   do not run them.
 - Source material (captures, exports) is locked with `chflags -R uchg` before anything
   reads it.
-- The one write into an existing file is `stapler staple` in `script/release.sh`, which
-  adds Apple's notarization ticket to the disk image that same run has just made.
+- The two writes into existing files are in `script/release.sh`, each into a file that
+  same run has just made: `stapler staple` adds Apple's notarization ticket to the disk
+  image, and Sparkle's `sign_update` adds its EdDSA signature to `appcast.xml`.
 
 ## Privacy and the public copy
 
@@ -56,9 +62,11 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   holder's, in `LICENSE` and as the author of the public copy's commit, and it goes
   nowhere else.
 - Personal values live only in git-ignored `.local/`: `signing-identity`,
-  `release-identity` (the Developer ID name holds the team id) and `private-words` (the
-  names `check_public.sh` must never find). Notary credentials stay in the keychain under
-  `onehertz-notary`.
+  `release-identity` (the Developer ID name holds the team id), `public-repo`, an optional
+  `update-feed-url`, and `private-words` (the names `check_public.sh` must never find).
+  Notary credentials stay in the keychain under `onehertz-notary`, and the update signing
+  key under Sparkle's keychain item, account `onehertz`. The feed URL and public key reach
+  only release builds, through `release.sh`, never a tracked file.
 - Strings meant to be public that look personal (the bundle id on the maintainer's own
   domain) go in `script/public-allow.txt`; paths that must not be exported go in
   `script/public-export.exclude`.
@@ -84,6 +92,12 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
 - App: `RecorderModel` drives both the menu-bar item and a control window that opens at
   launch and on reopen (a crowded menu bar, the notch or Bartender can hide a new item).
   The recordings list reads `~/Movies/onehertz` and only reads.
+- Updates: a dev build's `AppUpdater` rebuilds its checkout. A public build's
+  `ReleaseUpdater` runs Sparkle 2 (pinned exactly), only when Info.plist names a feed and
+  key. Automatic checks stay off until the person agrees; a background find marks the
+  menu-bar item instead of opening a window (gentle reminders); Install and Relaunch waits
+  while a recording runs. `sparkleIsPinnedAndSignedInsideOutOnlyForPublicFeeds` checks the
+  pin, the signing order and that only public builds get the feed.
 - Icon: `AppIcon.icon` is an Icon Composer document (four groups, separate glass and shadow
   layers, per-appearance images), in the same family as another app icon by the maintainer:
   the bezel, tray shadow, dot grid and fills are that icon's files. Edit it in Icon

@@ -11,6 +11,10 @@
 # and no local paths inside the bundle. The two bundle ids keep their Screen Recording
 # grants apart on a Mac that has both.
 #
+# Every build carries Sparkle.framework, the updater. Only a public build is told where its
+# updates come from: release.sh passes ONEHERTZ_UPDATE_FEED_URL and
+# ONEHERTZ_UPDATE_PUBLIC_KEY, which land in Info.plist. Without them Sparkle stays off.
+#
 # Every run writes a NEW folder under dist/. This script never deletes or overwrites an
 # earlier build, and neither should anything added to it.
 set -euo pipefail
@@ -27,6 +31,8 @@ CONFIGURATION="${ONEHERTZ_BUILD_CONFIGURATION:-release}"
 RELEASE="${ONEHERTZ_RELEASE:-0}"
 VERSION="$(sed -n 's/.*static let version = "\(.*\)".*/\1/p' "$ROOT_DIR/Sources/OneHertzCore/OneHertz.swift")"
 STAMP="$(date +%Y%m%d-%H%M%S)"
+FEED_URL=""
+PUBLIC_KEY=""
 
 if [[ "$RELEASE" == "1" ]]; then
   if [[ "$CONFIGURATION" != "release" ]]; then
@@ -48,6 +54,20 @@ if [[ "$RELEASE" == "1" ]]; then
     echo "A public build needs a Developer ID Application identity from your keychain in" >&2
     echo "ONEHERTZ_RELEASE_IDENTITY or .local/release-identity (see docs/RELEASING.md)." >&2
     exit 1
+  fi
+  # Where Sparkle looks for updates, and the EdDSA public key an update must be signed for.
+  # Both or neither: a public build without them never checks for updates.
+  FEED_URL="${ONEHERTZ_UPDATE_FEED_URL:-}"
+  PUBLIC_KEY="${ONEHERTZ_UPDATE_PUBLIC_KEY:-}"
+  if [[ -n "$FEED_URL$PUBLIC_KEY" ]]; then
+    if [[ ! "$FEED_URL" =~ ^https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~/-]*)?$ ]]; then
+      echo "ONEHERTZ_UPDATE_FEED_URL must be a plain https URL, not \"$FEED_URL\"" >&2
+      exit 1
+    fi
+    if [[ ! "$PUBLIC_KEY" =~ ^[A-Za-z0-9+/]{43}=$ ]]; then
+      echo "ONEHERTZ_UPDATE_PUBLIC_KEY must be the base64 EdDSA public key from Sparkle's generate_keys -p" >&2
+      exit 1
+    fi
   fi
 else
   BUNDLE_ID="design.kelsy.onehertz.dev"
@@ -87,12 +107,23 @@ SOURCE_FINGERPRINT="$(cd "$ROOT_DIR" && {
 done | /usr/bin/shasum -a 256 | /usr/bin/cut -d ' ' -f 1)"
 
 swift build --package-path "$ROOT_DIR" -c "$CONFIGURATION" --product OneHertzApp
-BINARY="$(swift build --package-path "$ROOT_DIR" -c "$CONFIGURATION" --show-bin-path)/OneHertzApp"
+BUILD_PRODUCTS="$(swift build --package-path "$ROOT_DIR" -c "$CONFIGURATION" --show-bin-path)"
+BINARY="$BUILD_PRODUCTS/OneHertzApp"
+# SwiftPM leaves the Sparkle binary framework beside the executable.
+SPARKLE="$BUILD_PRODUCTS/Sparkle.framework"
+if [[ ! -x "$SPARKLE/Versions/B/Sparkle" ]]; then
+  echo "Sparkle.framework is missing from $BUILD_PRODUCTS" >&2
+  exit 1
+fi
 
 mkdir -p "$ROOT_DIR/dist"
 mkdir "$OUT_DIR"   # fails rather than reuse a folder
 mkdir -p "$APP/Contents/MacOS"
 mkdir "$APP/Contents/Resources"
+mkdir "$APP/Contents/Frameworks"
+# -R keeps the framework's symbolic links as links; -X leaves out extended attributes,
+# which codesign refuses inside a bundle.
+cp -n -R -p -X "$SPARKLE" "$APP/Contents/Frameworks/"
 if [[ "$RELEASE" != "1" ]]; then
   # Only dev builds know their checkout, for Check for Updates. A public build carries no
   # path from the machine that built it.
@@ -128,6 +159,16 @@ ICON_FILE_ENTRY=""
 if ICON_FILE="$(/usr/bin/plutil -extract CFBundleIconFile raw -o - "$ICON_INFO" 2>/dev/null)"; then
   ICON_FILE_ENTRY="<key>CFBundleIconFile</key><string>$ICON_FILE</string>"
 fi
+# Sparkle checks an update's EdDSA signature before it unpacks the disk image, and needs the
+# feed itself signed, so a changed feed cannot add release notes or links. Automatic checks
+# stay unset: Sparkle asks the person on the second launch before it fetches anything.
+UPDATE_ENTRIES=""
+if [[ "$RELEASE" == "1" && -n "$FEED_URL" ]]; then
+  UPDATE_ENTRIES="<key>SUFeedURL</key><string>$FEED_URL</string>
+  <key>SUPublicEDKey</key><string>$PUBLIC_KEY</string>
+  <key>SUVerifyUpdateBeforeExtraction</key><true/>
+  <key>SURequireSignedFeed</key><true/>"
+fi
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -148,22 +189,40 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHumanReadableCopyright</key><string>MIT License. See LICENSE in the source.</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSHighResolutionCapable</key><true/>
+  $UPDATE_ENTRIES
 </dict></plist>
 PLIST
 
-# --force replaces the linker's ad hoc signature on the fresh copy made above.
+# --force replaces the ad hoc signatures on the fresh copies made above: the linker's on
+# the app, and Sparkle's own on its framework and helpers.
 if [[ "$RELEASE" == "1" ]]; then
   # Notarization needs the hardened runtime and a secure timestamp. OneHertz needs no
   # entitlements: Screen Recording is a privacy grant, not a runtime exception.
-  /usr/bin/codesign --force --sign "$IDENTITY" --options runtime --timestamp "$APP" >/dev/null
-  /usr/bin/codesign --verify --strict --deep "$APP"
-  if ! /usr/bin/codesign --display --verbose=2 "$APP" 2>&1 | grep -q 'flags=.*runtime'; then
-    echo "$APP is not signed with the hardened runtime" >&2
-    exit 1
-  fi
+  SIGN=(--force --sign "$IDENTITY" --options runtime --timestamp)
 else
-  /usr/bin/codesign --force --sign "$IDENTITY" --timestamp=none "$APP" >/dev/null
-  /usr/bin/codesign --verify --strict "$APP"
+  SIGN=(--force --sign "$IDENTITY" --timestamp=none)
+fi
+# Inside out: each signature seals the code inside it, so Sparkle's helpers come first,
+# then its framework, then the app. Never --deep, which would sign every helper the same
+# way; the downloader keeps its own entitlements (Sparkle's code signing guide).
+FRAMEWORK="$APP/Contents/Frameworks/Sparkle.framework"
+for code in \
+  "$FRAMEWORK/Versions/B/XPCServices/Installer.xpc" \
+  "$FRAMEWORK/Versions/B/XPCServices/Downloader.xpc" \
+  "$FRAMEWORK/Versions/B/Autoupdate" \
+  "$FRAMEWORK/Versions/B/Updater.app" \
+  "$FRAMEWORK"; do
+  /usr/bin/codesign "${SIGN[@]}" --preserve-metadata=entitlements "$code" >/dev/null
+done
+/usr/bin/codesign "${SIGN[@]}" "$APP" >/dev/null
+# Checking every nested signature is fine; only signing with --deep is not.
+/usr/bin/codesign --verify --strict --deep "$APP"
+# Read the whole description first: grep -q in a pipe can quit before codesign finishes
+# writing, and pipefail then counts codesign's broken pipe as a failure.
+SIGNATURE_INFO="$(/usr/bin/codesign --display --verbose=2 "$APP" 2>&1)"
+if [[ "$RELEASE" == "1" && "$SIGNATURE_INFO" != *"flags="*"(runtime)"* ]]; then
+  echo "$APP is not signed with the hardened runtime" >&2
+  exit 1
 fi
 
 echo "Built $APP ($APP_NAME $VERSION build $BUILD_NUMBER, $CONFIGURATION)"

@@ -433,6 +433,45 @@ func sessionFolderRefusesAFolderThatHoldsARecordingFile(name: String) throws {
     }
 }
 
+// MARK: Updates
+
+/// Public builds update through Sparkle. These are the rules its code signing guide and our
+/// release depend on, which a tidy-up could break without any build failing.
+@Test func sparkleIsPinnedAndSignedInsideOutOnlyForPublicFeeds() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    func read(_ path: String) throws -> String { try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8) }
+
+    // One exact Sparkle, and Package.resolved agrees, so a new updater is always a reviewed change.
+    let manifest = try read("Package.swift")
+    let pinned = try #require(manifest.firstMatch(of: #/sparkle-project/Sparkle", exact: "([0-9.]+)"/#)?.output.1)
+    #expect(try read("Package.resolved").contains(#""version" : "\#(pinned)""#))
+
+    let build = try read("script/build_app.sh")
+    // Nested code is signed before the code that contains it: helpers, framework, app.
+    let order = ["XPCServices/Installer.xpc", "XPCServices/Downloader.xpc", "Versions/B/Autoupdate",
+                 "Versions/B/Updater.app", #""$FRAMEWORK"; do"#, #"codesign "${SIGN[@]}" "$APP""#]
+    let positions = try order.map { try #require(build.range(of: $0)?.lowerBound, "build_app.sh does not sign \($0)") }
+    #expect(positions == positions.sorted(), "build_app.sh signs Sparkle out of order")
+    // Signing with --deep would give every helper the app's settings. Verifying with it is
+    // fine. Any line counts, so --deep added to the SIGN flags or a continued line is caught.
+    let code = build.split(separator: "\n").filter { !$0.drop { $0 == " " }.hasPrefix("#") }
+    for line in code where line.contains("--deep") {
+        #expect(line.contains("--verify"), "build_app.sh signs with --deep: \(line)")
+    }
+    // Only a public build learns where updates come from, and it insists on signed updates.
+    let entries = try #require(build.range(of: #"UPDATE_ENTRIES="<key>SUFeedURL"#))
+    #expect(build[..<entries.lowerBound].hasSuffix(#"if [[ "$RELEASE" == "1" && -n "$FEED_URL" ]]; then\#n  "#))
+    for key in ["SUPublicEDKey", "SUVerifyUpdateBeforeExtraction", "SURequireSignedFeed"] {
+        #expect(build[entries.lowerBound...].prefix(400).contains(key), "a public build is missing \(key)")
+    }
+
+    // The update and the feed are signed in their final form: the disk image after stapling.
+    let release = try read("script/release.sh")
+    let stapled = try #require(release.range(of: "stapler staple")?.lowerBound)
+    let signed = try #require(release.range(of: #"sign_update" --account "$KEY_ACCOUNT" -p "$DMG""#)?.lowerBound)
+    #expect(stapled < signed, "release.sh signs the update before stapling changes it")
+}
+
 // MARK: Recording library
 
 @Test func libraryListsRecordingsNewestFirstAndSkipsFoldersWithoutAMaster() async throws {

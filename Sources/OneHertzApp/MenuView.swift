@@ -16,6 +16,8 @@ struct MenuView: View {
             Divider()
             if model.updater.isAvailable {
                 UpdateView(updater: model.updater)
+            } else if model.releaseUpdater.isAvailable {
+                ReleaseUpdateView(updater: model.releaseUpdater)
             }
             HStack {
                 Button("Open Recordings Folder") { model.openFolder() }

@@ -32,6 +32,7 @@ struct MenuBarMark: View {
         if model.notice != nil || model.updater.hasError { return ("exclamationmark", "Needs attention") }
         if model.updater.isBuilding { return ("arrow.down", "Building update") }
         if model.updater.readyApp != nil { return ("arrow.up", "Update ready") }
+        if model.releaseUpdater.availableVersion != nil { return ("arrow.up", "Update available") }
         if model.hasWorkInFlight { return ("arrow.right", "Making playback copy") }
         return ("circle", "Ready")
     }

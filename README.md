@@ -2,18 +2,22 @@
 
 One full-resolution screen capture per second, recorded straight into a movie with context about what was on screen.
 
+OneHertz is an early alpha (0.x). Expect rough edges, and behaviour may change between versions.
+
 ## Download
 
-Download `OneHertz.dmg` from the [latest release](../../releases/latest), open it and drag OneHertz to Applications. It needs macOS 27 on a Mac with Apple silicon. Each release is signed with a Developer ID and notarized by Apple, so it opens without a warning.
+Download `OneHertz.dmg` from the [latest release](../../releases/latest), open it and drag OneHertz to Applications. It needs macOS 27 on a Mac with Apple silicon. Each release is signed with a Developer ID and notarized by Apple, so it opens without a warning. After that it updates itself: see [Updating](#updating-without-losing-recordings).
 
 ## Privacy
 
-OneHertz makes no network connections. Everything it records stays in `~/Movies/onehertz` on your Mac:
+Everything OneHertz records stays in `~/Movies/onehertz` on your Mac:
 
 - `master.mov`, one frame of your main display per second;
 - `context.jsonl`, one line per frame with the frontmost app's bundle id and name, seconds since your last input, and how many keys, clicks and scrolls happened in that second. It never records which keys, window titles, typed text or URLs.
 
 Screen Recording permission is asked for once, by macOS, the first time you record.
+
+The only network connection a downloaded OneHertz makes is the update check, and only once you allow it: on its second launch it asks whether to check for updates automatically, and **Check automatically** in its window turns that off again. A check asks GitHub for this repository's newest `appcast.xml`, once a day or when you click **Check for Updates…**, and installing an update downloads `OneHertz.dmg` from the same release. Neither sends anything about you or your recordings: GitHub sees what any download shows, your IP address, and a user agent naming OneHertz, its version and Sparkle's. Builds you make yourself never check.
 
 ## The app
 
@@ -31,7 +35,7 @@ The app icon is [`Sources/OneHertzApp/AppIcon.icon`](Sources/OneHertzApp/AppIcon
 
 ### Updating without losing recordings
 
-A downloaded OneHertz updates by downloading the newest disk image and replacing the app in Applications; recordings in `~/Movies/onehertz` are never touched. Automatic updates are planned (see [docs/RELEASING.md](docs/RELEASING.md)).
+A downloaded OneHertz updates itself with [Sparkle](https://sparkle-project.org). Click **Check for Updates…** in its window or menu, or the update offer that appears there when a daily check has found one, then **Install and Relaunch**. Updates you allowed to install automatically wait until you quit OneHertz. While a recording runs, an update waits until you stop it. OneHertz installs only an update signed with the maintainer's update key, and an update replaces only the app: recordings in `~/Movies/onehertz` are never touched. [docs/RELEASING.md](docs/RELEASING.md) explains how releases are signed.
 
 In a dev build, click **Check for Updates…**, then **Restart to Update** when the build is ready. This compares the current local source with the running build, including uncommitted changes. If they match, it shows “Up to date” without building again. Otherwise it builds the checkout without downloading or pulling source changes. You can keep recording during the build; restart finishes recordings and playback copies before opening the new app. **Build Log** shows progress and any errors. The checkout must remain at its original location, and Xcode and the signing certificate must be available. Builds launched directly by Xcode do not contain the source-location resource; use the script below to create a packaged app first.
 
@@ -43,7 +47,7 @@ Recordings and playback copies live in `~/Movies/onehertz`, independently of the
 
 Earlier builds remain available in `dist/` for rollback. Open an earlier build after quitting the current one. Keep `.local/signing-identity` (or `ONEHERTZ_SIGNING_IDENTITY`) unchanged so updates use the same signing certificate and bundle identifier. Ad hoc builds may need Screen Recording permission again. Updating the app is separate from backing up `~/Movies/onehertz`.
 
-The menu-bar mark is a pulse-shaped **h** with a status glyph: hollow circle for ready, filled circle for recording, dots for starting, square for saving, right arrow for making a playback copy, down arrow for building an update, up arrow for an update ready to restart, circular arrow for restarting, and exclamation mark for a notice. Recording and saving take priority while an update builds. Pause is not currently supported.
+The menu-bar mark is a pulse-shaped **h** with a status glyph: hollow circle for ready, filled circle for recording, dots for starting, square for saving, right arrow for making a playback copy, down arrow for building an update, up arrow for an update that is ready or available, circular arrow for restarting, and exclamation mark for a notice. Recording and saving take priority while an update builds. Pause is not currently supported.
 
 ## The command line
 
