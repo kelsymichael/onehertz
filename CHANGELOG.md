@@ -6,6 +6,8 @@ the source but not yet in a download are listed under Unreleased.
 
 ## Unreleased
 
+## 0.3.0 (alpha), 2026-12-01
+
 - **Copies small enough to share.** The play button on a recording now makes a 1080p copy
   that plays an hour of recording in a minute, roughly 10 to 30 MB per recorded hour, and
   opens it. The menu beside it offers faster versions (120×, 240× and 480×) and the
