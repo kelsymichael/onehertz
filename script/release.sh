@@ -20,7 +20,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROFILE="${ONEHERTZ_NOTARY_PROFILE:-onehertz-notary}"
 KEY_ACCOUNT="${ONEHERTZ_UPDATE_KEY_ACCOUNT:-onehertz}"
 VERSION="$(sed -n 's/.*static let version = "\(.*\)".*/\1/p' "$ROOT_DIR/Sources/OneHertzCore/OneHertz.swift")"
-NOTES="$ROOT_DIR/docs/releases/$VERSION.md"
+CHANGELOG="$ROOT_DIR/CHANGELOG.md"
 
 fail() { echo "release: $*" >&2; exit 1; }
 # A setting from the environment, else the first line of .local/<name> (git-ignored).
@@ -45,6 +45,7 @@ IDENTITY="$(setting "${ONEHERTZ_RELEASE_IDENTITY:-}" release-identity)"
   || fail "notarytool and stapler come with Xcode"
 /usr/bin/xcrun notarytool history --keychain-profile "$PROFILE" >/dev/null \
   || fail "no notary credentials named $PROFILE in your keychain (docs/RELEASING.md)"
+command -v uvx >/dev/null || fail "the disk image needs uv (docs/RELEASING.md)"
 
 # Where the release is published, and so where installed copies find it: the feed is the
 # newest release's appcast.xml unless .local/update-feed-url names another https URL.
@@ -54,8 +55,20 @@ PUBLIC_REPO="$(setting "${ONEHERTZ_PUBLIC_REPO:-}" public-repo)"
 FEED_URL="$(setting "${ONEHERTZ_UPDATE_FEED_URL:-}" update-feed-url)"
 FEED_URL="${FEED_URL:-https://github.com/$PUBLIC_REPO/releases/latest/download/appcast.xml}"
 DOWNLOAD_URL="https://github.com/$PUBLIC_REPO/releases/download/v$VERSION/OneHertz.dmg"
-[[ -f "$NOTES" ]] || fail "write what changed in docs/releases/$VERSION.md and commit it"
-if grep -q -F ']]>' "$NOTES"; then fail "docs/releases/$VERSION.md cannot contain ]]>"; fi
+# The release note is this version's section of CHANGELOG.md: the lines under its
+# "## <version>" heading, up to the next heading, without blank lines at either end.
+release_note() {
+  awk -v version="$VERSION" '
+    /^## / { heading = $2; sub(/[,:]$/, "", heading); inside = (heading == version); next }
+    inside { lines[++count] = $0 }
+    END {
+      first = 1; while (first <= count && lines[first] == "") first++
+      last = count; while (last >= first && lines[last] == "") last--
+      for (i = first; i <= last; i++) print lines[i]
+    }' "$CHANGELOG"
+}
+[[ -n "$(release_note)" ]] || fail "write what changed under \"## $VERSION\" in CHANGELOG.md and commit it"
+if release_note | grep -q -F ']]>'; then fail "the $VERSION section of CHANGELOG.md cannot contain ]]>"; fi
 
 # The update key. Sparkle's tools come with the package; resolving puts them in .build.
 swift package --package-path "$ROOT_DIR" resolve >/dev/null
@@ -68,6 +81,8 @@ PUBLIC_KEY="$("$SPARKLE_BIN/generate_keys" --account "$KEY_ACCOUNT" -p)" \
 OUT="$ROOT_DIR/dist/release-$VERSION-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$ROOT_DIR/dist"
 mkdir "$OUT"   # fails rather than reuse a folder
+NOTES="$OUT/release-note.md"
+release_note > "$NOTES"
 
 # 1. The app, through the same script as every dev build.
 ONEHERTZ_RELEASE=1 ONEHERTZ_BUILD_CONFIGURATION=release ONEHERTZ_RELEASE_IDENTITY="$IDENTITY" \
@@ -88,13 +103,10 @@ if /usr/bin/codesign --display --entitlements - --xml "$APP" 2>/dev/null | grep 
   fail "$APP allows debugging (get-task-allow), which notarization rejects"
 fi
 
-# 3. The disk image: the app and a link to Applications to drag it to.
-STAGE="$OUT/disk-image"
-mkdir "$STAGE"
-cp -n -R -p "$APP" "$STAGE/"
-ln -s /Applications "$STAGE/Applications"
-DMG="$OUT/OneHertz.dmg"
-/usr/bin/hdiutil create -quiet -volname "OneHertz" -srcfolder "$STAGE" -fs APFS -format ULFO "$DMG"
+# 3. The disk image: the app and a link to Applications, in a window laid out for
+#    dragging one onto the other (script/make_dmg.sh).
+"$ROOT_DIR/script/make_dmg.sh" "$APP" "$OUT/disk-image"
+DMG="$OUT/disk-image/OneHertz.dmg"
 /usr/bin/codesign --sign "$IDENTITY" --timestamp "$DMG"
 /usr/bin/codesign --verify --strict "$DMG"
 
@@ -121,7 +133,7 @@ ACCEPTED=0
 /usr/bin/hdiutil detach "$MOUNT" -quiet
 [[ $ACCEPTED -eq 1 ]] || fail "Gatekeeper does not accept the app inside $DMG"
 
-(cd "$OUT" && /usr/bin/shasum -a 256 OneHertz.dmg > OneHertz.dmg.sha256)
+(cd "$OUT/disk-image" && /usr/bin/shasum -a 256 OneHertz.dmg) > "$OUT/OneHertz.dmg.sha256"
 
 # 6. The update feed. An installed OneHertz takes an update only when its EdDSA signature
 #    matches the public key inside the app, so the disk image is signed in its final,

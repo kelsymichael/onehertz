@@ -20,3 +20,41 @@ final class BlockingExecutor: TaskExecutor {
         }
     }
 }
+
+/// Lets a few pieces of work run at once. The rest wait their turn without holding a thread.
+actor Gate {
+    private var free: Int
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    init(atOnce count: Int) {
+        free = count
+    }
+
+    private func enter() async {
+        if free > 0 {
+            free -= 1
+        } else {
+            await withCheckedContinuation { waiting.append($0) }
+        }
+    }
+
+    private func leave() {
+        if waiting.isEmpty {
+            free += 1
+        } else {
+            waiting.removeFirst().resume()
+        }
+    }
+
+    nonisolated func run<Value>(_ work: () async throws -> Value) async throws -> Value {
+        await enter()
+        do {
+            let value = try await work()
+            await leave()
+            return value
+        } catch {
+            await leave()
+            throw error
+        }
+    }
+}

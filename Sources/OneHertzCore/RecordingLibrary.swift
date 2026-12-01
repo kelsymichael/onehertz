@@ -9,10 +9,22 @@ public struct Recording: Identifiable, Sendable, Equatable {
     public let bytes: Int
     /// True while the master is still being written.
     public let isInProgress: Bool
-    /// Frames per second of each complete playback copy beside the master.
-    public let playbackRates: [Int]
+    /// The kinds of playback copy beside the master that can be played as they are.
+    public let playable: Set<RecordingLibrary.Copy.Kind>
     /// When the master was created, which is when the recording started.
     public let created: Date?
+
+    public init(
+        folder: SessionFolder, summary: ScreenRecorder.Summary?, bytes: Int, isInProgress: Bool,
+        playable: Set<RecordingLibrary.Copy.Kind>, created: Date?
+    ) {
+        self.folder = folder
+        self.summary = summary
+        self.bytes = bytes
+        self.isInProgress = isInProgress
+        self.playable = playable
+        self.created = created
+    }
 
     public var id: String { folder.url.path }
     public var name: String { folder.url.lastPathComponent }
@@ -45,10 +57,10 @@ public enum RecordingLibrary {
             let modified = attributes[.modificationDate] as? Date
             let live = folder == active
                 || (summary == nil && modified.map { now.timeIntervalSince($0) < liveWindow } == true)
-            let rates = Set(copies(in: folder).filter(\.isComplete).map(\.framesPerSecond)).sorted()
+            let playable = Set(copies(in: folder).filter(\.isPlayable).map(\.kind))
             found.append(Recording(
                 folder: folder, summary: summary, bytes: (attributes[.size] as? Int) ?? 0,
-                isInProgress: live, playbackRates: live ? [] : rates,
+                isInProgress: live, playable: live ? [] : playable,
                 created: attributes[.creationDate] as? Date))
         }
         found.sort { ($0.created ?? .distantPast, $0.name) > ($1.created ?? .distantPast, $1.name) }
@@ -58,52 +70,110 @@ public enum RecordingLibrary {
     // MARK: Playback copies
 
     public struct Copy: Sendable, Equatable {
+        public enum Kind: Sendable, Hashable {
+            /// The master's own compressed frames, re-timed: `timelapse-60fps.mov`.
+            case original(framesPerSecond: Int)
+            /// A small re-encoded copy at 60 fps, up to `height` pixels tall:
+            /// `share-1080p-60x.mp4`.
+            case share(speed: ShareExporter.Speed, height: Int)
+
+            /// The copy offered first: every frame, 1080p.
+            public static let standard = Kind.share(speed: .x60, height: 1080)
+
+            /// How long this kind of copy of a master with `masterFrames` frames plays.
+            public func seconds(masterFrames: Int) -> Double {
+                switch self {
+                case .original(let rate):
+                    Double(masterFrames) / Double(max(1, rate))
+                case .share(let speed, _):
+                    Double(speed.frames(from: masterFrames)) / Double(ShareExporter.framesPerSecond)
+                }
+            }
+        }
+
         public let url: URL
-        public let framesPerSecond: Int
+        public let kind: Kind
         /// 1 for `timelapse-60fps.mov`, 2 for `timelapse-60fps-2.mov`, and so on.
         public let attempt: Int
         /// False for a copy that was cut off before it was finished: it cannot be played.
         public let isComplete: Bool
+        /// False for a re-timed copy from before copies kept their keyframes and asked for
+        /// full-rate playback: Apple's players slow its middle down at 85 fps and up, and
+        /// scrubbing it shows broken frames.
+        public let isCurrent: Bool
+
+        public var isPlayable: Bool { isComplete && isCurrent }
     }
 
     public static func copies(in folder: SessionFolder) -> [Copy] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.url.path)) ?? []
         return names.compactMap { name in
-            guard let (rate, attempt) = parseCopyName(name) else { return nil }
+            guard let (kind, attempt) = parseCopyName(name) else { return nil }
             let url = folder.url.appendingPathComponent(name)
-            return Copy(url: url, framesPerSecond: rate, attempt: attempt, isComplete: isComplete(movie: url))
+            let current: Bool
+            switch kind {
+            case .original: current = isCurrent(copy: url)
+            // Share copies are 60 fps and their keyframes are the encoder's own.
+            case .share: current = true
+            }
+            return Copy(url: url, kind: kind, attempt: attempt,
+                        isComplete: isComplete(movie: url), isCurrent: current)
         }
     }
 
-    /// The newest complete copy at this rate, if there is one.
-    public static func playableCopy(in folder: SessionFolder, framesPerSecond: Int) -> URL? {
+    /// The newest complete, current copy of this kind, if there is one.
+    public static func playableCopy(in folder: SessionFolder, kind: Copy.Kind) -> URL? {
         copies(in: folder)
-            .filter { $0.framesPerSecond == framesPerSecond && $0.isComplete }
+            .filter { $0.kind == kind && $0.isPlayable }
             .max { $0.attempt < $1.attempt }?.url
     }
 
-    /// The first copy name at this rate that is not taken. An unfinished copy keeps its
-    /// name, so a new attempt gets the next one instead of replacing it.
-    public static func nextCopyURL(in folder: SessionFolder, framesPerSecond: Int) -> URL {
+    /// The first copy name of this kind that is not taken. An unfinished or outdated copy
+    /// keeps its name, so a new attempt gets the next one instead of replacing it.
+    public static func nextCopyURL(in folder: SessionFolder, kind: Copy.Kind) -> URL {
         var attempt = 1
         while true {
-            let url = folder.url.appendingPathComponent(copyName(framesPerSecond: framesPerSecond, attempt: attempt))
+            let url = folder.url.appendingPathComponent(copyName(kind, attempt: attempt))
             if !FileManager.default.fileExists(atPath: url.path) { return url }
             attempt += 1
         }
     }
 
-    static func copyName(framesPerSecond: Int, attempt: Int) -> String {
-        attempt == 1 ? "timelapse-\(framesPerSecond)fps.mov" : "timelapse-\(framesPerSecond)fps-\(attempt).mov"
+    public static func copyName(_ kind: Copy.Kind, attempt: Int = 1) -> String {
+        let (stem, type): (String, String)
+        switch kind {
+        case .original(let rate): (stem, type) = ("timelapse-\(rate)fps", "mov")
+        case .share(let speed, let height): (stem, type) = ("share-\(height)p-\(speed.rawValue)x", "mp4")
+        }
+        return attempt == 1 ? "\(stem).\(type)" : "\(stem)-\(attempt).\(type)"
     }
 
-    static func parseCopyName(_ name: String) -> (framesPerSecond: Int, attempt: Int)? {
-        guard let match = name.wholeMatch(of: /timelapse-([0-9]{1,3})fps(?:-([0-9]{1,4}))?\.mov/),
-              let rate = Int(match.1), rate > 0
-        else { return nil }
-        let attempt = match.2.flatMap { Int($0) } ?? 1
+    static func parseCopyName(_ name: String) -> (kind: Copy.Kind, attempt: Int)? {
+        let kind: Copy.Kind
+        let number: Substring?
+        if let match = name.wholeMatch(of: /timelapse-([0-9]{1,3})fps(?:-([0-9]{1,4}))?\.mov/) {
+            guard let rate = Int(match.1), rate > 0 else { return nil }
+            (kind, number) = (.original(framesPerSecond: rate), match.2)
+        } else if let match = name.wholeMatch(of: /share-([0-9]{3,4})p-([0-9]{2,3})x(?:-([0-9]{1,4}))?\.mp4/) {
+            guard let height = Int(match.1), ShareExporter.Preset.heights.contains(height),
+                  let speed = Int(match.2).flatMap(ShareExporter.Speed.init(rawValue:))
+            else { return nil }
+            (kind, number) = (.share(speed: speed, height: height), match.3)
+        } else {
+            return nil
+        }
+        let attempt = number.map { Int($0) ?? 0 } ?? 1
         guard attempt >= 1 else { return nil }
-        return (rate, attempt)
+        return (kind, attempt)
+    }
+
+    /// "37 s", "2 min 5 s", "1 h 3 min": how long a copy plays, for a menu.
+    public static func lengthLabel(seconds: Double) -> String {
+        let total = max(1, Int(seconds.rounded()))
+        let (hours, minutes, rest) = (total / 3600, total / 60 % 60, total % 60)
+        if hours > 0 { return minutes > 0 ? "\(hours) h \(minutes) min" : "\(hours) h" }
+        if minutes > 0 { return rest > 0 ? "\(minutes) min \(rest) s" : "\(minutes) min" }
+        return "\(rest) s"
     }
 
     /// True when the movie file has its index (a top-level `moov` box). A copy cut off
@@ -111,26 +181,50 @@ public enum RecordingLibrary {
     public static func isComplete(movie url: URL) -> Bool {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
-        guard let end = try? handle.seekToEnd() else { return false }
+        return index(of: handle) != nil
+    }
+
+    /// The key of the movie metadata `Retimer` writes into every re-timed copy, as the file spells it.
+    static let fullRateKey = "com.apple.quicktime.full-frame-rate-playback-intent"
+
+    /// True when a complete re-timed copy carries the full-rate metadata. Copies began to carry it in
+    /// the same change that made them keep the master's keyframes, so one check finds a copy
+    /// with either fault. Reads the movie's index, not its frames.
+    public static func isCurrent(copy url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        // An index is a few bytes per frame; one this large is not a copy this app made.
+        guard let index = index(of: handle), index.size <= 1 << 28,
+              (try? handle.seek(toOffset: index.offset)) != nil,
+              let box = try? handle.read(upToCount: Int(index.size))
+        else { return false }
+        return box.range(of: Data(fullRateKey.utf8)) != nil
+    }
+
+    /// Where the movie's index (its top-level `moov` box) sits, if it has one.
+    private static func index(of handle: FileHandle) -> (offset: UInt64, size: UInt64)? {
+        guard let end = try? handle.seekToEnd() else { return nil }
         var offset: UInt64 = 0
         while offset + 8 <= end {
             guard (try? handle.seek(toOffset: offset)) != nil,
                   let header = try? handle.read(upToCount: 16), header.count >= 8
-            else { return false }
+            else { return nil }
             let bytes = [UInt8](header)
             func number(_ range: Range<Int>) -> UInt64 { bytes[range].reduce(0) { $0 << 8 | UInt64($1) } }
             let type = String(decoding: bytes[4..<8], as: UTF8.self)
-            if type == "moov" { return true }
             var size = number(0..<4)
             if size == 1 {
-                guard bytes.count >= 16 else { return false }
+                guard bytes.count >= 16 else { return nil }
                 size = number(8..<16)
             } else if size == 0 {
-                return false   // runs to the end of the file
+                size = end - offset   // runs to the end of the file
             }
-            guard size >= 8 else { return false }
+            if type == "moov" { return (offset, min(size, end - offset)) }
+            // A box that claims to run past the end of the file ends the search: the file
+            // was cut off, or is not a movie. (Adding such a size could also overflow.)
+            guard size >= 8, size <= end - offset else { return nil }
             offset += size
         }
-        return false
+        return nil
     }
 }

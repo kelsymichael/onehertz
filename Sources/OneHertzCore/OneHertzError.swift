@@ -7,6 +7,7 @@ public enum OneHertzError: LocalizedError, Equatable {
     case readerFailed(String)
     case noVideoTrack(String)
     case invalidFrameRate(Int)
+    case invalidShareSettings(String)
 
     public var errorDescription: String? {
         switch self {
@@ -22,6 +23,8 @@ public enum OneHertzError: LocalizedError, Equatable {
             "\(path) has no video track."
         case .invalidFrameRate(let fps):
             "\(fps) is not a usable playback rate. Use a whole number from 1 to 240."
+        case .invalidShareSettings(let reason):
+            "A share copy cannot be made: \(reason)"
         }
     }
 }

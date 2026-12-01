@@ -7,7 +7,7 @@ import OneHertzCore
 /// does its own work on its own queue.
 @MainActor
 @Observable
-final class RecorderModel {
+package final class RecorderModel {
     enum Phase: Equatable {
         case idle, starting, recording, stopping
     }
@@ -18,7 +18,7 @@ final class RecorderModel {
         var needsPermission = false
     }
 
-    static let shared = RecorderModel()
+    package static let shared = RecorderModel()
 
     private(set) var phase = Phase.idle
     private(set) var session: ScreenRecorder.Session?
@@ -34,7 +34,7 @@ final class RecorderModel {
 
     /// Called when something needs the user's attention while they may not be looking,
     /// such as a recording cut short. The app shows its window.
-    var onAttention: (@MainActor () -> Void)?
+    package var onAttention: (@MainActor () -> Void)?
 
     private var recorder: ScreenRecorder?
     private var folder: SessionFolder?
@@ -46,14 +46,33 @@ final class RecorderModel {
     private var transition: Task<Void, Never>?
     /// An interruption that arrived while the recording was still starting.
     private var pendingInterruption: String?
-    /// Playback copies being made, keyed "folder path#fps".
-    private var exports: [String: Task<Void, Never>] = [:]
+    /// Playback copies being made.
+    private var exports: [ExportKey: Task<Void, Never>] = [:]
+    /// How far each of them has got, 0 to 1. A re-timed copy takes milliseconds and never
+    /// reports; a share copy decodes every frame and takes seconds.
+    private var exportProgress: [ExportKey: Double] = [:]
 
-    private init() {
+    private struct ExportKey: Hashable {
+        let recording: String
+        let kind: RecordingLibrary.Copy.Kind
+    }
+
+    /// The folder recordings are kept in, and where a new one goes.
+    private let root: URL
+
+    package init(root: URL = RecordingLibrary.standardRoot) {
+        self.root = root
+        updater.finishWork = { [weak self] in await self?.finishBeforeQuit() }
+        releaseUpdater.isRecording = { [weak self] in self?.isRecording ?? false }
         refresh()
     }
 
-    var isRecording: Bool { phase == .recording || phase == .stopping }
+    package var isRecording: Bool { phase == .recording || phase == .stopping }
+
+    /// Starts the public build's update checks (Sparkle). Does nothing in a dev build.
+    package func startReleaseUpdates() {
+        releaseUpdater.start()
+    }
 
     // MARK: Recording
 
@@ -91,11 +110,11 @@ final class RecorderModel {
     }
 
     private func performStart() async {
-        let folder = SessionFolder.standard(startingAt: Date())
+        let folder = SessionFolder.standard(startingAt: Date(), in: root)
         let recorder = ScreenRecorder(folder: folder)
         do {
-            session = try await recorder.start { reason in
-                Task { @MainActor in RecorderModel.shared.stopRecording(because: reason) }
+            session = try await recorder.start { [weak self] reason in
+                Task { @MainActor in self?.stopRecording(because: reason) }
             }
             self.recorder = recorder
             self.folder = folder
@@ -163,7 +182,7 @@ final class RecorderModel {
     }
 
     /// Closes the movie and finishes any playback copy before the app quits.
-    func finishBeforeQuit() async {
+    package func finishBeforeQuit() async {
         while phase != .idle {
             if phase == .recording { stopRecording() }
             guard let transition else { break }
@@ -172,7 +191,7 @@ final class RecorderModel {
         for export in exports.values { await export.value }
     }
 
-    var hasWorkInFlight: Bool { phase != .idle || !exports.isEmpty }
+    package var hasWorkInFlight: Bool { phase != .idle || !exports.isEmpty }
 
     private static let permissionNotice = Notice(
         text: "OneHertz needs permission to record the screen. Allow OneHertz in System Settings › Privacy & Security, then quit OneHertz and open it again.",
@@ -181,33 +200,54 @@ final class RecorderModel {
     // MARK: Recordings
 
     func refresh() {
-        recordings = RecordingLibrary.recordings(active: folder)
+        recordings = RecordingLibrary.recordings(in: root, active: folder)
     }
 
-    func isExporting(_ recording: Recording, framesPerSecond: Int) -> Bool {
-        exports["\(recording.id)#\(framesPerSecond)"] != nil
+    /// The copy being made of this recording, and how far it has got (0 to 1). With several
+    /// in flight, the one with the most left to do.
+    func exporting(_ recording: Recording) -> (kind: RecordingLibrary.Copy.Kind, fraction: Double)? {
+        exports.keys.filter { $0.recording == recording.id }
+            .map { (kind: $0.kind, fraction: exportProgress[$0] ?? 0) }
+            .min { $0.fraction < $1.fraction }
     }
 
-    /// Opens the newest complete copy at this rate, making one first if there is none.
-    func play(_ recording: Recording, framesPerSecond: Int) {
+    /// Opens the newest complete, current copy of this kind, making one first if there is none.
+    func play(_ recording: Recording, _ kind: RecordingLibrary.Copy.Kind) {
         guard !updater.isRestarting, !recording.isInProgress, recording.folder != folder else { return }
-        if let copy = RecordingLibrary.playableCopy(in: recording.folder, framesPerSecond: framesPerSecond) {
+        if let copy = RecordingLibrary.playableCopy(in: recording.folder, kind: kind) {
             openFile(copy)
             return
         }
-        let key = "\(recording.id)#\(framesPerSecond)"
+        let key = ExportKey(recording: recording.id, kind: kind)
         guard exports[key] == nil else { return }
-        let output = RecordingLibrary.nextCopyURL(in: recording.folder, framesPerSecond: framesPerSecond)
+        let output = RecordingLibrary.nextCopyURL(in: recording.folder, kind: kind)
+        let master = recording.folder.master
         exports[key] = Task {
             do {
-                _ = try await Retimer.retime(master: recording.folder.master, to: output, framesPerSecond: framesPerSecond)
+                switch kind {
+                case .original(let rate):
+                    _ = try await Retimer.retime(master: master, to: output, framesPerSecond: rate)
+                case .share(let speed, let height):
+                    _ = try await ShareExporter.export(
+                        master: master, to: output, preset: .init(height: height, speed: speed)
+                    ) { fraction in
+                        Task { @MainActor [weak self] in self?.exportReached(fraction, for: key) }
+                    }
+                }
                 openFile(output)
             } catch {
                 notice = Notice(text: error.localizedDescription)
             }
             exports[key] = nil
+            exportProgress[key] = nil
             refresh()
         }
+    }
+
+    private func exportReached(_ fraction: Double, for key: ExportKey) {
+        // A report can arrive after its export has ended, or behind a later one.
+        guard exports[key] != nil else { return }
+        exportProgress[key] = max(fraction, exportProgress[key] ?? 0)
     }
 
     private func openFile(_ url: URL) {
@@ -221,7 +261,6 @@ final class RecorderModel {
     }
 
     func openFolder() {
-        let root = RecordingLibrary.standardRoot
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         NSWorkspace.shared.open(root)
     }

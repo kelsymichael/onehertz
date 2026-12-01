@@ -7,3 +7,5 @@ kelsy\.design
 noreply@(github|anthropic)\.com
 [A-Za-z0-9._%+-]+@example\.(com|org)
 /Users/Shared
+# The disk image background at 2x, named the way dmgbuild finds it.
+background@2x\.png

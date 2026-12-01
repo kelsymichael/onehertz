@@ -20,6 +20,8 @@ final class AppUpdater {
     private(set) var message: String?
     private(set) var logURL: URL?
     private var process: Process?
+    /// Finishes the model's recordings and copies before the relaunch. Set by the model that owns this updater.
+    @ObservationIgnored var finishWork: @MainActor () async -> Void = {}
 
     init() {
         if isAvailable { checkForChanges() }
@@ -110,7 +112,7 @@ final class AppUpdater {
         isRestarting = true
         message = "Finishing recordings and playback copies…"
         Task {
-            await RecorderModel.shared.finishBeforeQuit()
+            await finishWork()
             do {
                 let configuration = NSWorkspace.OpenConfiguration()
                 configuration.createsNewApplicationInstance = true

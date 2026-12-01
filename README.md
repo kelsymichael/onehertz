@@ -8,6 +8,8 @@ OneHertz is an early alpha (0.x). Expect rough edges, and behaviour may change b
 
 Download `OneHertz.dmg` from the [latest release](../../releases/latest), open it and drag OneHertz to Applications. It needs macOS 27 on a Mac with Apple silicon. Each release is signed with a Developer ID and notarized by Apple, so it opens without a warning. After that it updates itself: see [Updating](#updating-without-losing-recordings).
 
+[SUPPORT.md](SUPPORT.md) walks through installing, permission, recording, sharing, updates and what to do when something goes wrong. [CHANGELOG.md](CHANGELOG.md) lists what changed in each version.
+
 ## Privacy
 
 Everything OneHertz records stays in `~/Movies/onehertz` on your Mac:
@@ -25,7 +27,9 @@ The only network connection a downloaded OneHertz makes is the update check, and
 script/build_app.sh --run
 ```
 
-This builds a dev copy, `dist/OneHertz-<build time>/OneHertz.app`, named **OneHertz Dev** (bundle id `design.kelsy.onehertz.dev`) so it never shares a Screen Recording grant with a downloaded OneHertz, and opens it if no OneHertz process is already running. OneHertz lives in the menu bar (a record icon) and opens a small window whenever you launch it, since a crowded menu bar can hide new icons. The window and the menu have the same controls: Record or Stop, and your recent recordings with buttons to play each at 60 or 120 fps or show it in Finder. Quitting while recording closes the movie first.
+This builds a dev copy, `dist/OneHertz-<build time>/OneHertz.app`, named **OneHertz Dev** (bundle id `design.kelsy.onehertz.dev`) so it never shares a Screen Recording grant with a downloaded OneHertz, and opens it if no OneHertz process is already running. OneHertz lives in the menu bar (a record icon) and opens a small window whenever you launch it, since a crowded menu bar can hide new icons. The window and the menu have the same controls: Record or Stop, and your recent recordings. Each recording has a play button, a menu of other copies, and a button to show it in Finder. Quitting while recording closes the movie first.
+
+The play button makes a small copy to share, a 1080p H.264 `.mp4` that plays an hour of recording in a minute, and opens it. That takes about 18 seconds per recorded hour, and the row shows how far it has got; afterwards the button opens the copy at once. The menu beside it lists every copy by how long it plays: the share copy at 60×, 120×, 240× and 480× the recording's speed, and **Original** at 60 or 120 fps, which keeps the master's full size and quality and is as large as the master. Copies are saved beside the master and are never replaced.
 
 The first Record asks for Screen Recording permission. Allow OneHertz in System Settings, then quit and reopen it: macOS applies the permission only to a fresh launch.
 
@@ -54,6 +58,7 @@ The menu-bar mark is a pulse-shaped **h** with a status glyph: hollow circle for
 ```sh
 swift build -c release
 .build/release/hz record                 # until Ctrl-C; writes ~/Movies/onehertz/<start time>/
+.build/release/hz export ~/Movies/onehertz/<start time> --share
 .build/release/hz export ~/Movies/onehertz/<start time> --fps 120
 ```
 
@@ -63,7 +68,9 @@ swift build -c release
 - `context.jsonl`: one line per frame with the frontmost app, idle seconds and input counts. No window titles, typed text or URLs.
 - `session.json`: display, size, encoder profile and start time. `summary.json` is added on a clean stop.
 
-`hz export` makes `timelapse-<fps>fps.mov` beside the master. It copies the compressed frames and only changes their timing, so it takes milliseconds and loses nothing.
+`hz export --share` makes `share-1080p-60x.mp4` beside the master: H.264 at 60 fps, scaled to 1080p (a smaller recording keeps its size), with the screen's Display P3 colours converted to the BT.709 that every player expects. On two real recordings of a 5K display it came to 9 and 32 MB per recorded hour, against 101 and 648 MB for the master. `--speed 120`, `240` or `480` keeps every second, fourth or eighth frame, so the copy is shorter and smaller; `--height` and `--quality` change the size and the encoder's quality (0.56). The copy is always 60 fps: Apple's players treat a faster movie as a slow-motion clip.
+
+`hz export` without `--share` makes `timelapse-<fps>fps.mov` beside the master. It copies the compressed frames and only changes their timing, so it takes milliseconds and loses nothing, and the copy is as large as the master. The copy is marked for full-rate playback, so QuickTime Player does not treat a 120 fps copy as a slow-motion clip.
 
 `hz` never overwrites or deletes a file. The first recording asks for Screen Recording permission for the app that launched it.
 

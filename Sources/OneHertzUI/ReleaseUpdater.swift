@@ -30,6 +30,8 @@ final class ReleaseUpdater: NSObject {
         }
     }
 
+    /// Whether the model that owns this updater is recording. Set by that model.
+    @ObservationIgnored var isRecording: @MainActor () -> Bool = { false }
     @ObservationIgnored private var controller: SPUStandardUpdaterController?
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var pendingInstall: (() -> Void)?
@@ -80,7 +82,7 @@ extension ReleaseUpdater: SPUUpdaterDelegate {
         shouldPostponeRelaunchForUpdate item: SUAppcastItem,
         untilInvokingBlock installHandler: @escaping () -> Void
     ) -> Bool {
-        guard RecorderModel.shared.isRecording else { return false }
+        guard isRecording() else { return false }
         pendingInstall = installHandler
         isWaitingForRecording = true
         return true

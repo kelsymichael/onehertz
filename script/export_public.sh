@@ -8,6 +8,8 @@
 # Without --onto the copy is the first commit of a new history. With --onto it is one more
 # commit on top of that repository's main, which is how each later version goes public: the
 # new folder fetches main, and nothing in the repository or clone you name is changed.
+# That commit is named for CHANGELOG.md: "onehertz <version>" with its section, or, while
+# Unreleased lists anything, "onehertz: changes since <version>" with that list.
 #
 # - Copies the files committed at HEAD (never uncommitted edits), leaving out every path
 #   listed in script/public-export.exclude.
@@ -127,6 +129,28 @@ if ! "$ROOT_DIR/script/check_public.sh" "$DEST"; then
 fi
 
 DATE="$(date -u +%Y-%m-%dT12:00:00+0000)"
+# A section of the copy's CHANGELOG.md: the lines under "## <name>", up to the next
+# heading, without blank lines at either end.
+changelog_section() {
+  [[ -f "$DEST/CHANGELOG.md" ]] || return 0
+  awk -v name="$1" '
+    /^## / { heading = $2; sub(/[,:]$/, "", heading); inside = (heading == name); next }
+    inside { lines[++count] = $0 }
+    END {
+      first = 1; while (first <= count && lines[first] == "") first++
+      last = count; while (last >= first && lines[last] == "") last--
+      for (i = first; i <= last; i++) print lines[i]
+    }' "$DEST/CHANGELOG.md"
+}
+# Between releases the copy carries changes no download has yet: say so, and list them.
+UNRELEASED="$(changelog_section Unreleased)"
+if [[ -n "$UNRELEASED" ]]; then
+  TITLE="onehertz: changes since $VERSION"
+  BODY="$(printf 'Not in a download yet. From CHANGELOG.md:\n\n%s' "$UNRELEASED")"
+else
+  TITLE="onehertz $VERSION"
+  BODY="$(printf 'The public source of onehertz at version %s.\n\n%s' "$VERSION" "$(changelog_section "$VERSION")")"
+fi
 git -C "$DEST" init -q -b main
 git -C "$DEST" add -A
 if [[ -z "$ONTO" ]]; then
@@ -148,9 +172,7 @@ else
   fi
   COMMIT="$(GIT_AUTHOR_NAME="$AUTHOR_NAME" GIT_AUTHOR_EMAIL="$AUTHOR_EMAIL" GIT_AUTHOR_DATE="$DATE" \
     GIT_COMMITTER_NAME="$AUTHOR_NAME" GIT_COMMITTER_EMAIL="$AUTHOR_EMAIL" GIT_COMMITTER_DATE="$DATE" \
-    git -C "$DEST" commit-tree "$TREE" -p "$PARENT" \
-      -m "onehertz $VERSION" \
-      -m "The public source of onehertz at version $VERSION.")"
+    git -C "$DEST" commit-tree "$TREE" -p "$PARENT" -m "$TITLE" -m "$BODY")"
   git -C "$DEST" update-ref refs/heads/main "$COMMIT"
 fi
 

@@ -1,4 +1,5 @@
 import AppKit
+import OneHertzUI
 import SwiftUI
 
 @main
@@ -27,7 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // A menu-bar app: no Dock icon, even when run outside its bundle.
         NSApplication.shared.setActivationPolicy(.accessory)
         RecorderModel.shared.onAttention = { [weak self] in self?.showWindow() }
-        RecorderModel.shared.releaseUpdater.start()
+        RecorderModel.shared.startReleaseUpdates()
         // `kill`, `killall` or a logout quit the app the normal way, so the movie is closed.
         signals = [SIGTERM, SIGINT, SIGHUP].map { number in
             signal(number, SIG_IGN)

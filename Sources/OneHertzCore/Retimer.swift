@@ -3,6 +3,11 @@ import CoreMedia
 
 /// Makes a playback copy of a master: the same compressed frames, re-timed so every captured
 /// frame gets exactly one frame interval. Nothing is re-encoded.
+///
+/// The copy says it is meant to be played at its full frame rate. QuickTime Player and Photos
+/// otherwise treat a movie of 85 fps or more as a slow-motion clip and play its middle at
+/// quarter speed. QuickTime Player was seen to honour it; Photos is unchecked
+/// (research/2026-11-30/playback-copies).
 public enum Retimer {
     public struct Result: Sendable, Equatable {
         public let frames: Int
@@ -37,6 +42,11 @@ public enum Retimer {
             writer.movieTimeScale = scale
             let input = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: format)
             input.mediaTimeScale = scale
+            let fullRate = AVMutableMetadataItem()
+            fullRate.identifier = .quickTimeMetadataFullFrameRatePlaybackIntent
+            fullRate.dataType = kCMMetadataBaseDataType_UInt8 as String
+            fullRate.value = NSNumber(value: UInt8(1))
+            writer.metadata = [fullRate]
             let receiver = writer.inputReceiver(for: input)
 
             do {
@@ -68,18 +78,24 @@ public enum Retimer {
                 guard let dataSample = CMReadySampleBuffer<CMReadOnlyDataBlockBuffer>(sample) else {
                     throw OneHertzError.readerFailed("frame \(frames) held unexpected sample content")
                 }
-                // Build a fresh sample buffer around the same compressed bytes so per-sample
-                // flags (sync/dependency) are preserved while any master-time edit-list trims
-                // and stale outputPresentationTimeStamp from the reader are dropped.
-                var properties = dataSample.sampleProperties
+                // Build a fresh sample buffer around the same compressed bytes, so any
+                // master-time edit-list trims and stale outputPresentationTimeStamp from the
+                // reader are dropped.
+                let source = dataSample.sampleProperties
+                var properties = source
                 properties.timings = .sequential(
                     presentationTimeOfFirstSample: CMTime(value: frames * ticks, timescale: scale),
                     uniformDuration: CMTime(value: ticks, timescale: scale))
-                let retimed = CMReadySampleBuffer(
-                    CMReadySampleBuffer(
-                        dataBuffer: dataSample.content,
-                        formatDescription: dataSample.formatDescription,
-                        sampleProperties: properties))
+                var rebuilt = CMReadySampleBuffer(
+                    dataBuffer: dataSample.content,
+                    formatDescription: dataSample.formatDescription,
+                    sampleProperties: properties)
+                // That initialiser keeps sizes and timings and drops the per-sample attachments
+                // (macOS 27.2), which is where "not a keyframe" lives. Without them the copy
+                // marks every frame as a keyframe and a player that seeks decodes from a frame
+                // that needs earlier ones. Setting them afterwards holds.
+                rebuilt.sampleProperties.attachments = source.attachments
+                let retimed = CMReadySampleBuffer(rebuilt)
                 do {
                     try await receiver.append(retimed)
                 } catch {

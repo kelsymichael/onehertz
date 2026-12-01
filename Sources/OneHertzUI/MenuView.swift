@@ -2,10 +2,14 @@ import AppKit
 import OneHertzCore
 import SwiftUI
 
-struct MenuView: View {
-    private let model = RecorderModel.shared
+package struct MenuView: View {
+    private let model: RecorderModel
 
-    var body: some View {
+    package init(model: RecorderModel = .shared) {
+        self.model = model
+    }
+
+    package var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
             if let notice = model.notice {
@@ -47,13 +51,21 @@ struct MenuView: View {
                     .lineLimit(1)
             }
             Spacer()
-            Button(model.isRecording ? "Stop" : "Record") { model.toggle() }
+            Button(recordTitle) { model.toggle() }
                 .buttonStyle(.borderedProminent)
                 .tint(model.isRecording ? .red : .accentColor)
                 .disabled(model.phase == .starting || model.phase == .stopping || model.updater.isRestarting)
                 .keyboardShortcut("r", modifiers: .command)
-                .help(model.isRecording ? "Stop recording (⌘R)" : "Start recording (⌘R)")
+                .help(recordHelp)
         }
+    }
+
+    private var recordTitle: String { model.isRecording ? "Stop" : "Record" }
+    private var recordHelp: String { model.isRecording ? "Stop recording (⌘R)" : "Start recording (⌘R)" }
+
+    /// The menu's own text outside the rows, for a tool that checks it without a screen.
+    package var labels: [String] {
+        [title, detail, recordTitle, recordHelp, "Recent", "Open Recordings Folder", "Quit"]
     }
 
     private var title: String {
@@ -80,21 +92,45 @@ struct MenuView: View {
         } else {
             VStack(spacing: 8) {
                 ForEach(model.recordings) { recording in
-                    RecordingRow(recording: recording, model: model)
+                    RecordingRow(
+                        recording: recording,
+                        export: model.exporting(recording),
+                        play: { model.play(recording, $0) },
+                        reveal: { model.reveal(recording) })
                 }
             }
         }
     }
 }
 
-private struct RecordingRow: View {
-    let recording: Recording
-    let model: RecorderModel
+/// One recording in the list. It takes plain values and closures, not the model, so a tool
+/// can draw it in any state.
+package struct RecordingRow: View {
+    package let recording: Recording
+    /// The copy being made of this recording and how far it has got (0 to 1), if any.
+    package let export: (kind: RecordingLibrary.Copy.Kind, fraction: Double)?
+    let play: (RecordingLibrary.Copy.Kind) -> Void
+    let reveal: () -> Void
 
-    var body: some View {
+    package init(
+        recording: Recording,
+        export: (kind: RecordingLibrary.Copy.Kind, fraction: Double)?,
+        play: @escaping (RecordingLibrary.Copy.Kind) -> Void,
+        reveal: @escaping () -> Void
+    ) {
+        self.recording = recording
+        self.export = export
+        self.play = play
+        self.reveal = reveal
+    }
+
+    package static let moreHelp = "Other speeds, and full-size copies"
+    package static let revealHelp = "Show in Finder"
+
+    package var body: some View {
         HStack(spacing: 6) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(recording.created.map(Format.day) ?? recording.name)
+                Text(title)
                     .font(.callout)
                     .lineLimit(1)
                 Text(detail)
@@ -105,34 +141,75 @@ private struct RecordingRow: View {
             }
             Spacer(minLength: 4)
             if !recording.isInProgress {
-                ForEach([60, 120], id: \.self) { rate in
-                    Button {
-                        model.play(recording, framesPerSecond: rate)
-                    } label: {
-                        if model.isExporting(recording, framesPerSecond: rate) {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text("\(rate)").monospacedDigit()
+                Button {
+                    play(.standard)
+                } label: {
+                    if let export {
+                        ProgressView(value: export.fraction)
+                            .progressViewStyle(.circular)
+                            .controlSize(.small)
+                            .accessibilityLabel("Making a copy")
+                    } else {
+                        Image(systemName: "play.fill")
+                            .accessibilityLabel("Play")
+                    }
+                }
+                .disabled(export != nil)
+                .help(help(for: .standard))
+                Menu {
+                    ForEach(copyMenu.sections, id: \.title) { section in
+                        Section(section.title) {
+                            ForEach(section.items, id: \.title) { item in
+                                Button(item.title) { play(item.kind) }
+                                    .help(help(for: item.kind))
+                            }
                         }
                     }
-                    .help(recording.playbackRates.contains(rate)
-                        ? "Play the \(rate) fps copy"
-                        : "Make a \(rate) fps copy and play it")
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .accessibilityLabel("More copies")
                 }
+                .menuStyle(.button)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help(Self.moreHelp)
             }
             Button {
-                model.reveal(recording)
+                reveal()
             } label: {
                 Image(systemName: "folder")
                     .accessibilityLabel("Show in Finder")
             }
-            .help("Show in Finder")
+            .help(Self.revealHelp)
         }
         .controlSize(.small)
     }
 
-    private var detail: String {
+    package var title: String {
+        recording.created.map(Format.day) ?? recording.name
+    }
+
+    /// The menu behind the ellipsis button. A recording that was not closed cleanly has no
+    /// frame count to name the lengths by.
+    package var copyMenu: CopyMenu {
+        CopyMenu(masterFrames: recording.summary?.frames)
+    }
+
+    package func help(for kind: RecordingLibrary.Copy.Kind) -> String {
+        let made = recording.playable.contains(kind)
+        switch kind {
+        case .share(let speed, let height):
+            return made ? "Play the \(height)p copy at \(speed.rawValue)×" : "Make a small \(height)p copy at \(speed.rawValue)× and play it"
+        case .original(let rate):
+            return made ? "Play the full-size \(rate) fps copy" : "Make a full-size \(rate) fps copy and play it"
+        }
+    }
+
+    package var detail: String {
         if recording.isInProgress { return "Recording… · \(Format.size(recording.bytes))" }
+        if let export, case .share = export.kind {
+            return "Making a copy… \(Int(export.fraction * 100))%"
+        }
         guard let summary = recording.summary else { return "Not closed cleanly · \(Format.size(recording.bytes))" }
         return "\(Format.clock(summary.seconds)) · \(summary.frames) frames · \(Format.size(recording.bytes))"
     }

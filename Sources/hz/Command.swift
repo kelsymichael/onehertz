@@ -9,7 +9,12 @@ enum Command {
           Record the main display, one full-resolution frame per second, until Ctrl-C.
           Default folder: ~/Movies/onehertz/<start time>/
       hz export <FOLDER or master.mov> [--fps 60|120] [--out FILE.mov]
-          Make a playback copy: every captured frame gets one frame interval. No re-encode.
+          Make a playback copy: every captured frame gets one frame interval. No re-encode,
+          so the copy is as large as the master.
+      hz export <FOLDER or master.mov> --share [--speed 60|120|240|480] [--height 1080]
+                [--quality 0-1] [--out FILE.mp4]
+          Make a small copy to share: H.264 at 60 fps, scaled down. --speed is how many
+          times faster than the recording it plays: 60 keeps every frame, 120 every second.
       hz --version
 
     hz never overwrites or deletes a file.
@@ -118,13 +123,33 @@ enum Command {
     static func export(_ arguments: [String]) async throws {
         var source: String?
         var out: String?
-        var fps = 60
+        var fps: Int?
+        var share = false
+        var speed: ShareExporter.Speed?
+        var height: Int?
+        var quality: Double?
         var parser = Arguments(arguments)
         while let argument = parser.next() {
             switch argument {
             case "--fps":
                 guard let value = Int(try parser.value(for: argument)) else { throw UsageError("--fps needs a whole number.") }
                 fps = value
+            case "--share": share = true
+            case "--speed":
+                let speeds = ShareExporter.Speed.allCases
+                guard let value = Int(try parser.value(for: argument)).flatMap(ShareExporter.Speed.init(rawValue:)) else {
+                    throw UsageError("--speed needs one of \(speeds.map { String($0.rawValue) }.joined(separator: ", ")).")
+                }
+                speed = value
+            case "--height":
+                let heights = ShareExporter.Preset.heights
+                guard let value = Int(try parser.value(for: argument)), heights.contains(value) else {
+                    throw UsageError("--height needs a whole number from \(heights.lowerBound) to \(heights.upperBound).")
+                }
+                height = value
+            case "--quality":
+                guard let value = Double(try parser.value(for: argument)), (0...1).contains(value) else { throw UsageError("--quality needs a number from 0 to 1.") }
+                quality = value
             case "--out": out = try parser.path(for: argument)
             case _ where argument.hasPrefix("--"): throw UsageError("Unknown option \(argument).")
             case "": throw UsageError("The folder or movie to export is an empty path.")
@@ -134,18 +159,47 @@ enum Command {
             }
         }
         guard let source else { throw UsageError("Give the session folder or master movie to export.") }
+        if share, fps != nil { throw UsageError("A share copy is always 60 fps. Choose its speed with --speed.") }
+        if !share, speed != nil || height != nil || quality != nil {
+            throw UsageError("--speed, --height and --quality belong to --share.")
+        }
 
         var isFolder: ObjCBool = false
         let given = URL(fileURLWithPath: source).standardizedFileURL
         FileManager.default.fileExists(atPath: given.path, isDirectory: &isFolder)
         let master = isFolder.boolValue ? SessionFolder(url: given).master : given
-        let output = out.map { URL(fileURLWithPath: $0).standardizedFileURL }
-            ?? master.deletingLastPathComponent().appendingPathComponent("timelapse-\(fps)fps.mov")
-
+        let folder = master.deletingLastPathComponent()
         let started = ContinuousClock.now
-        let result = try await Retimer.retime(master: master, to: output, framesPerSecond: fps)
-        let elapsed = ContinuousClock.now - started
-        print("\(result.frames) frames → \(String(format: "%.1f", result.seconds)) s at \(fps) fps, in \(elapsed.formatted(.units(allowed: [.seconds, .milliseconds], width: .narrow)))")
+        func elapsed() -> String {
+            (ContinuousClock.now - started).formatted(.units(allowed: [.seconds, .milliseconds], width: .narrow))
+        }
+
+        if share {
+            var preset = ShareExporter.Preset()
+            if let speed { preset.speed = speed }
+            if let height { preset.height = height }
+            if let quality { preset.quality = quality }
+            let output = out.map { URL(fileURLWithPath: $0).standardizedFileURL }
+                ?? folder.appendingPathComponent(RecordingLibrary.copyName(.share(speed: preset.speed, height: preset.height)))
+            // Progress on one line, only when a person is watching.
+            let watched = isatty(STDERR_FILENO) == 1
+            let result = try await ShareExporter.export(master: master, to: output, preset: preset) { fraction in
+                guard watched else { return }
+                try? FileHandle.standardError.write(contentsOf: Data("\r\(Int(fraction * 100))%".utf8))
+            }
+            if watched { try? FileHandle.standardError.write(contentsOf: Data("\r    \r".utf8)) }
+            print("\(result.masterFrames) frames → \(result.frames) at \(preset.speed.rawValue)×, "
+                + "\(String(format: "%.1f", result.seconds)) s at \(ShareExporter.framesPerSecond) fps, "
+                + "\(result.width)×\(result.height), \(String(format: "%.1f", Double(result.bytes) / 1_000_000)) MB, in \(elapsed())")
+            print("→ \(output.path)")
+            return
+        }
+
+        let rate = fps ?? 60
+        let output = out.map { URL(fileURLWithPath: $0).standardizedFileURL }
+            ?? folder.appendingPathComponent(RecordingLibrary.copyName(.original(framesPerSecond: rate)))
+        let result = try await Retimer.retime(master: master, to: output, framesPerSecond: rate)
+        print("\(result.frames) frames → \(String(format: "%.1f", result.seconds)) s at \(rate) fps, in \(elapsed())")
         print("→ \(output.path)")
     }
 

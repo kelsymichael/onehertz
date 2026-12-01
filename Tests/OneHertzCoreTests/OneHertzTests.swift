@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import CoreMedia
 import Foundation
@@ -152,6 +153,61 @@ func playbackCopyGivesEveryFrameOneInterval(fps: Int) async throws {
     #expect(abs(retimed.frameRate - Float(fps)) < 0.01)
 }
 
+/// Keyframes every third frame, so a short master has several and frames between them.
+private func masterWithSeveralKeyframes(in folder: URL) async throws -> URL {
+    try await Fixtures.master(at: (0..<8).map(Double.init), in: folder, keyFrameInterval: 3)
+}
+
+/// A sample buffer rebuilt around the same bytes comes back without its per-sample
+/// attachments, and a copy written from those marks every frame as a keyframe (measured:
+/// 2201 keyframes in a copy against 37 in its master, research/2026-11-30/playback-copies).
+@Test(arguments: [60, 120])
+func playbackCopyKeepsTheMastersKeyframes(fps: Int) async throws {
+    let folder = try Fixtures.newFolder()
+    let master = try await masterWithSeveralKeyframes(in: folder)
+    let copy = folder.appendingPathComponent("copy-\(fps).mov")
+    _ = try await Retimer.retime(master: master, to: copy, framesPerSecond: fps)
+
+    let original = try await Fixtures.samples(of: master).samples.map(\.sync)
+    let retimed = try await Fixtures.samples(of: copy).samples.map(\.sync)
+    // Only a test if the master has both kinds of frame.
+    #expect(original.filter { $0 }.count >= 2 && original.contains(false))
+    #expect(retimed == original)
+}
+
+/// What scrubbing does: start reading at a frame that is not a keyframe. A copy that calls
+/// every frame a keyframe starts decoding right there, without the frames it depends on.
+@Test func seekingIntoAPlaybackCopyShowsTheSamePictureAsPlayingToIt() async throws {
+    let folder = try Fixtures.newFolder()
+    let master = try await masterWithSeveralKeyframes(in: folder)
+    let copy = folder.appendingPathComponent("copy.mov")
+    _ = try await Retimer.retime(master: master, to: copy, framesPerSecond: 60)
+
+    let sync = try await Fixtures.samples(of: master).samples.map(\.sync)
+    let between = try #require(sync.lastIndex(of: false))
+    let time = CMTime(value: CMTimeValue(between), timescale: 60)
+    let played = try await Fixtures.picture(of: copy, at: time, seeking: false)
+    let sought = try await Fixtures.picture(of: copy, at: time, seeking: true)
+    #expect(played != nil && sought == played)
+}
+
+/// QuickTime Player and Photos play a movie of 85 fps or more as a slow-motion clip: the
+/// middle at quarter speed, the start and end at full speed. Seen in QuickTime Player on
+/// macOS 27.2 at 90 and 120 fps without this metadata, and not at 120 fps with it
+/// (research/2026-11-30/playback-copies). Every copy carries it, whatever its rate.
+@Test(arguments: [60, 120])
+func playbackCopyAsksToBePlayedAtFullFrameRate(fps: Int) async throws {
+    let folder = try Fixtures.newFolder()
+    let master = try await Fixtures.master(at: [0, 1, 2], in: folder)
+    let copy = folder.appendingPathComponent("copy-\(fps).mov")
+    _ = try await Retimer.retime(master: master, to: copy, framesPerSecond: fps)
+
+    let items = try await AVURLAsset(url: copy).load(.metadata)
+    let intent = try #require(items.first { $0.identifier == .quickTimeMetadataFullFrameRatePlaybackIntent })
+    #expect(try await intent.load(.numberValue) == 1)
+    #expect(intent.dataType == kCMMetadataBaseDataType_UInt8 as String)
+}
+
 @Test func playbackCopyRefusesAnExistingFileAndBadRates() async throws {
     let folder = try Fixtures.newFolder()
     let master = try await Fixtures.master(at: [0, 1], in: folder)
@@ -187,6 +243,291 @@ func playbackCopyGivesEveryFrameOneInterval(fps: Int) async throws {
         return try await group.reduce(0, +)
     }
     #expect(frames == count * 3)
+}
+
+// MARK: Share copies
+
+/// Grey frames, each a step brighter than the one before, so a decoded frame says which
+/// captured frame it came from.
+private func greyMaster(frames: Int, in folder: URL) async throws -> URL {
+    let profile = Fixtures.bestProfile
+    // Capture times are never exactly one second apart.
+    let times = (0..<frames).map { Double($0) + [0, 0.02, -0.01][$0 % 3] }
+    return try await Fixtures.master(at: times, in: folder, profile: profile) { index in
+        let level = greyLevel(index)
+        return Fixtures.flat(red: level, green: level, blue: level, for: profile)
+    }
+}
+
+private func greyLevel(_ index: Int) -> Double { 0.1 + 0.05 * Double(index) }
+
+/// A share copy decodes, so its speed is a frame step: 60x keeps every captured frame,
+/// 120x every second one. It is 60 fps whatever the speed, under the 85 fps at which Apple's
+/// players slow a movie down.
+@Test(arguments: ShareExporter.Speed.allCases)
+func shareCopyKeepsOneFrameInEachStep(speed: ShareExporter.Speed) async throws {
+    let folder = try Fixtures.newFolder()
+    let master = try await greyMaster(frames: 17, in: folder)
+    let copy = folder.appendingPathComponent("share.mp4")
+    let expected = [ShareExporter.Speed.x60: 17, .x120: 9, .x240: 5, .x480: 3][speed]!
+    #expect(speed.frames(from: 17) == expected)
+
+    let result = try await ShareExporter.export(master: master, to: copy, preset: .init(height: 180, speed: speed))
+    #expect(result.frames == expected && result.masterFrames == 17)
+    #expect(result.seconds == Double(expected) / 60)
+    #expect(result.bytes == (try FileManager.default.attributesOfItem(atPath: copy.path)[.size] as? Int))
+
+    let written = try await Fixtures.samples(of: copy)
+    #expect(written.samples.count == expected)
+    for (index, sample) in written.samples.enumerated() {
+        #expect(sample.time == CMTime(value: CMTimeValue(index), timescale: 60))
+        #expect(sample.duration == CMTime(value: 1, timescale: 60))
+    }
+    #expect(abs(written.frameRate - 60) < 0.01)
+
+    // Frame k of the copy is captured frame k times the step: grey in, the same grey out,
+    // moved from full to limited range.
+    let pictures = try await Fixtures.pictures(of: copy)
+    #expect(pictures.count == expected)
+    for (index, picture) in pictures.enumerated() {
+        let grey = 16 + 219 * greyLevel(index * speed.frameStep)
+        #expect(abs(picture.luma - grey) < 3, "frame \(index) at \(speed.rawValue)x: \(picture.luma), expected \(grey)")
+    }
+}
+
+@Test func shareSpeedsAreFrameStepsAtSixtyFramesPerSecond() {
+    #expect(ShareExporter.framesPerSecond == 60)
+    #expect(ShareExporter.Speed.allCases.map(\.rawValue) == [60, 120, 240, 480])
+    #expect(ShareExporter.Speed.allCases.map(\.frameStep) == [1, 2, 4, 8])
+    #expect(ShareExporter.Speed.x480.frames(from: 0) == 0)
+    #expect(ShareExporter.Speed.x480.frames(from: 1) == 1)
+    #expect(ShareExporter.Speed.x480.frames(from: 8) == 1)
+    #expect(ShareExporter.Speed.x480.frames(from: 9) == 2)
+    #expect(ShareExporter.Speed.x60.frames(from: 2201) == 2201)
+}
+
+/// H.264 High, 8-bit 4:2:0, limited range, in an MPEG-4 file: what every browser, phone and
+/// chat app plays. The master's own full-range 4:4:4 buffers handed to the encoder give a
+/// full-range file instead (research/2026-11-30/share-export).
+@Test func shareCopyIsSmallLimitedRangeH264WithAKeyframeEveryTwoSeconds() async throws {
+    let folder = try Fixtures.newFolder()
+    // Long enough to hold a second keyframe.
+    let master = try await Fixtures.master(at: (0..<125).map(Double.init), in: folder)
+    let copy = folder.appendingPathComponent("share.mp4")
+    let result = try await ShareExporter.export(master: master, to: copy, preset: .init(height: 180))
+    #expect(result.width == 320 && result.height == 180 && result.frames == 125)
+
+    let (samples, format, _) = try await Fixtures.samples(of: copy)
+    let size = CMVideoFormatDescriptionGetDimensions(format)
+    #expect(size.width == 320 && size.height == 180)
+    #expect(CMFormatDescriptionGetMediaSubType(format) == kCMVideoCodecType_H264)
+    // The second byte of the decoder configuration is the profile: 100 is High, which is
+    // 8-bit 4:2:0 by definition.
+    let atoms = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms) as? [String: Any]
+    let configuration = try #require(atoms?["avcC"] as? Data)
+    #expect(configuration.count > 3 && configuration[configuration.startIndex + 1] == 100)
+    #expect(CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_FullRangeVideo) as? Bool != true)
+    func tag(_ key: CFString) -> String? { CMFormatDescriptionGetExtension(format, extensionKey: key) as? String }
+    // Literals on purpose: changing the constants in the code must fail here.
+    #expect(tag(kCMFormatDescriptionExtension_ColorPrimaries) == "ITU_R_709_2")
+    #expect(tag(kCMFormatDescriptionExtension_TransferFunction) == "IEC_sRGB")
+    #expect(tag(kCMFormatDescriptionExtension_YCbCrMatrix) == "ITU_R_709_2")
+
+    let pictures = try await Fixtures.pictures(of: copy)
+    #expect(pictures.count == 125)
+    #expect(pictures.allSatisfy { $0.pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange })
+    #expect(pictures.allSatisfy { $0.width == 320 && $0.height == 180 })
+
+    // A player can start at frame 0 and at frame 120, and never waits longer than that.
+    let keyframes = samples.indices.filter { samples[$0].sync }
+    #expect(keyframes.contains(0) && keyframes.contains(120))
+    #expect(zip(keyframes, keyframes.dropFirst()).allSatisfy { $1 - $0 <= ShareExporter.keyFrameInterval })
+    #expect(keyframes.count < samples.count / 2)
+    // The index sits where `isComplete` looks for it, and the name says nothing about speed.
+    #expect(RecordingLibrary.isComplete(movie: copy))
+}
+
+@Test func shareCopyKeepsTheMastersShapeAndNeverEnlargesIt() async throws {
+    #expect(ShareExporter.size(masterWidth: 5120, masterHeight: 2880, height: 1080) == (1920, 1080))
+    #expect(ShareExporter.size(masterWidth: 5120, masterHeight: 2880, height: 1440) == (2560, 1440))
+    #expect(ShareExporter.size(masterWidth: 3456, masterHeight: 2234, height: 1080) == (1670, 1080))
+    #expect(ShareExporter.size(masterWidth: 640, masterHeight: 360, height: 1080) == (640, 360))
+    #expect(ShareExporter.size(masterWidth: 641, masterHeight: 361, height: 1080) == (640, 360))
+    #expect(ShareExporter.size(masterWidth: 640, masterHeight: 360, height: 181) == (320, 180))
+
+    let folder = try Fixtures.newFolder()
+    let master = try await Fixtures.master(at: [0, 1], in: folder)
+    let result = try await ShareExporter.export(master: master, to: folder.appendingPathComponent("share.mp4"))
+    #expect(result.width == Fixtures.width && result.height == Fixtures.height)
+}
+
+/// An input made with settings the writer does not allow raises an exception Swift cannot
+/// catch, and the writer has agreed to settings it then could not start (AV1 in a `.mov`).
+/// So the settings are asked about at each size on offer, and the default one is run for real.
+@Test func shareSettingsAreAcceptedAndTheDefaultPresetReallyEncodes() async throws {
+    let folder = try Fixtures.newFolder()
+    for (width, height) in [(1920, 1080), (2560, 1440), (3840, 2160), (320, 180)] {
+        let writer = try AVAssetWriter(outputURL: folder.appendingPathComponent("unused-\(height).mp4"), fileType: .mp4)
+        let settings = ShareExporter.settings(width: width, height: height, quality: ShareExporter.Preset().quality)
+        #expect(writer.canApply(outputSettings: settings, forMediaType: .video), "\(width)×\(height)")
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+
+    let preset = ShareExporter.Preset()
+    #expect(preset.height == 1080 && preset.quality == 0.56 && preset.speed == .x60)
+    let profile = Fixtures.bestProfile
+    let master = try await Fixtures.master(at: [0, 1, 2], in: folder, profile: profile, width: 2560, height: 1440)
+    let copy = folder.appendingPathComponent("share.mp4")
+    let result = try await ShareExporter.export(master: master, to: copy, preset: preset)
+    #expect(result.width == 1920 && result.height == 1080 && result.frames == 3)
+    let pictures = try await Fixtures.pictures(of: copy)
+    #expect(pictures.count == 3 && pictures.allSatisfy { $0.width == 1920 && $0.height == 1080 })
+    // High profile at level 4.2, the lowest that allows 1080p at 60 fps. Left to itself the
+    // encoder says 4.0, which stops at 30 fps.
+    let format = try await Fixtures.samples(of: copy).format
+    let atoms = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms) as? [String: Any]
+    let configuration = try #require(atoms?["avcC"] as? Data)
+    #expect(Array(configuration.prefix(4)).count == 4 && configuration[configuration.startIndex + 1] == 100)
+    #expect(configuration[configuration.startIndex + 3] == 42)
+}
+
+/// The master is Display P3; the copy says BT.709. Saying so without converting the pixels
+/// leaves every saturated colour wrong. Each patch is a Display P3 colour that BT.709 can
+/// show; `converted` is what independent arithmetic gives for it (sRGB curve to linear
+/// light, P3 to BT.709 primaries, back through the curve, BT.709 matrix, limited range), and
+/// `relabelled` is what the same pixels are when only the label changes
+/// (research/2026-11-30/share-export/expected-colours.py).
+@Test(arguments: Fixtures.profiles.filter { $0 != .main })
+func shareCopyConvertsDisplayP3ToBT709(profile: MasterProfile) async throws {
+    typealias Triple = (Double, Double, Double)
+    let patches: [(name: String, p3: Triple, converted: Triple, relabelled: Triple)] = [
+        ("grey", (0.5, 0.5, 0.5), (125.5, 128.0, 128.0), (125.5, 128.0, 128.0)),
+        ("red", (0.80, 0.25, 0.20), (87.3, 107.3, 205.3), (95.6, 108.3, 190.1)),
+        ("blue", (0.25, 0.35, 0.85), (95.6, 190.6, 107.6), (95.9, 186.6, 111.7)),
+        ("pink", (0.9, 0.5, 0.7), (146.1, 141.8, 180.4), (147.3, 140.1, 170.7)),
+    ]
+    let folder = try Fixtures.newFolder()
+    let master = try await Fixtures.master(at: (0..<patches.count).map(Double.init), in: folder, profile: profile) { index in
+        let colour = patches[index].p3
+        return Fixtures.flat(red: colour.0, green: colour.1, blue: colour.2, for: profile)
+    }
+    let copy = folder.appendingPathComponent("share.mp4")
+    // The master's own size, so nothing but the colour changes.
+    _ = try await ShareExporter.export(master: master, to: copy, preset: .init(height: Fixtures.height))
+
+    let pictures = try await Fixtures.pictures(of: copy)
+    #expect(pictures.count == patches.count)
+    let tolerance = 3.0
+    for (patch, picture) in zip(patches, pictures) {
+        let seen = [picture.luma, picture.blueDifference, picture.redDifference]
+        let wanted = [patch.converted.0, patch.converted.1, patch.converted.2]
+        for (channel, name) in ["Y", "Cb", "Cr"].enumerated() {
+            #expect(abs(seen[channel] - wanted[channel]) <= tolerance,
+                    "\(patch.name) \(name): \(seen[channel]), expected \(wanted[channel])")
+        }
+    }
+    // Only a test if a relabelled copy would fail it.
+    let red = patches[1]
+    #expect(abs(red.converted.2 - red.relabelled.2) > 3 * tolerance)
+}
+
+@Test func shareCopyRefusesAnExistingFileAndBadSettings() async throws {
+    let folder = try Fixtures.newFolder()
+    let master = try await Fixtures.master(at: [0, 1], in: folder)
+    let existing = folder.appendingPathComponent("kept.mp4")
+    try Data("kept".utf8).write(to: existing, options: .withoutOverwriting)
+    await #expect(throws: OneHertzError.outputExists(existing.path)) {
+        _ = try await ShareExporter.export(master: master, to: existing)
+    }
+    #expect(try Data(contentsOf: existing) == Data("kept".utf8))
+
+    let refused: [(String, ShareExporter.Preset)] = [
+        ("share.mov", .init()), ("share", .init()),
+        ("share.mp4", .init(height: 100)), ("share.mp4", .init(height: 4320)),
+        ("share.mp4", .init(quality: 1.5)), ("share.mp4", .init(quality: -0.1)),
+    ]
+    for (name, preset) in refused {
+        do {
+            _ = try await ShareExporter.export(master: master, to: folder.appendingPathComponent(name), preset: preset)
+            Issue.record("\(name) with \(preset) was accepted")
+        } catch OneHertzError.invalidShareSettings {
+        }
+    }
+    // A master that is not a movie.
+    await #expect(throws: (any Error).self) {
+        _ = try await ShareExporter.export(master: existing, to: folder.appendingPathComponent("from-text.mp4"))
+    }
+    // A refusal leaves nothing behind.
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["kept.mp4", "master.mov"])
+}
+
+@Test func shareCopyReportsItsProgressInOrderAndEndsAtOne() async throws {
+    final class Reports: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [Double] = []
+        func add(_ value: Double) { lock.withLock { values.append(value) } }
+        var all: [Double] { lock.withLock { values } }
+    }
+    let folder = try Fixtures.newFolder()
+    let master = try await Fixtures.master(at: (0..<12).map(Double.init), in: folder)
+    let reports = Reports()
+    _ = try await ShareExporter.export(master: master, to: folder.appendingPathComponent("share.mp4"),
+                                       preset: .init(height: 180, speed: .x120)) { reports.add($0) }
+    let seen = reports.all
+    #expect(seen.count >= 3 && seen.last == 1)
+    #expect(seen == seen.sorted() && Set(seen).count == seen.count)
+    #expect(seen.allSatisfy { (0...1).contains($0) })
+}
+
+/// The same hang as `morePlaybackCopiesAtOnceThanCoresAllFinish`, with a decoder and an
+/// encoder in every copy. And the encoder serves only so many sessions: asked for more than
+/// 32 at once it refused the rest, so the exporter runs a few and makes the others wait.
+@Test func moreShareCopiesAtOnceThanCoresOrEncoderSessionsAllFinish() async throws {
+    let folder = try Fixtures.newFolder()
+    let master = try await Fixtures.master(at: [0, 1, 2], in: folder)
+    let count = max(40, ProcessInfo.processInfo.activeProcessorCount * 2)
+    let frames = try await withThrowingTaskGroup(of: Int.self) { group in
+        for index in 0..<count {
+            group.addTask {
+                let copy = folder.appendingPathComponent("share-\(index).mp4")
+                return try await ShareExporter.export(master: master, to: copy, preset: .init(height: 180)).frames
+            }
+        }
+        return try await group.reduce(0, +)
+    }
+    #expect(frames == count * 3)
+    #expect(ShareExporter.atOnce <= 4)
+}
+
+@Test func theGateRunsOnlySoManyAtOnceAndLetsEveryoneThrough() async throws {
+    actor Count {
+        var (now, most) = (0, 0)
+        func enter() { now += 1; most = max(most, now) }
+        func leave() { now -= 1 }
+    }
+    let gate = Gate(atOnce: 3)
+    let count = Count()
+    let done = try await withThrowingTaskGroup(of: Int.self) { group in
+        for index in 0..<40 {
+            group.addTask {
+                // A failure gives its place back like a success does.
+                do {
+                    return try await gate.run {
+                        await count.enter()
+                        try await Task.sleep(for: .milliseconds(2))
+                        await count.leave()
+                        if index % 7 == 0 { throw OneHertzError.readerFailed("on purpose") }
+                        return 1
+                    }
+                } catch OneHertzError.readerFailed {
+                    return 1
+                }
+            }
+        }
+        return try await group.reduce(0, +)
+    }
+    #expect(done == 40)
+    #expect(await count.most == 3)
 }
 
 // MARK: Session folder
@@ -472,6 +813,20 @@ func sessionFolderRefusesAFolderThatHoldsARecordingFile(name: String) throws {
     #expect(stapled < signed, "release.sh signs the update before stapling changes it")
 }
 
+// MARK: Changes
+
+/// script/release.sh takes a release's note from its section of CHANGELOG.md, so the
+/// current version needs one, with Unreleased kept on top for what comes next.
+@Test func changelogHasASectionForThisVersion() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let text = try String(contentsOf: root.appendingPathComponent("CHANGELOG.md"), encoding: .utf8)
+    let headings = text.split(separator: "\n").filter { $0.hasPrefix("## ") }.map { line in
+        String(line.dropFirst(3).split(separator: " ").first ?? "").trimmingCharacters(in: CharacterSet(charactersIn: ",:"))
+    }
+    #expect(headings.first == "Unreleased")
+    #expect(headings.contains(OneHertz.version), "CHANGELOG.md has no section for \(OneHertz.version)")
+}
+
 // MARK: Recording library
 
 @Test func libraryListsRecordingsNewestFirstAndSkipsFoldersWithoutAMaster() async throws {
@@ -495,7 +850,7 @@ func sessionFolderRefusesAFolderThatHoldsARecordingFile(name: String) throws {
     #expect(recordings.map(\.name) == ["a-newer", "b-older"])
     #expect(recordings[0].summary == nil && !recordings[0].isInProgress)
     #expect(recordings[1].summary == summary)
-    #expect(recordings[1].playbackRates == [120])
+    #expect(recordings[1].playable == [.original(framesPerSecond: 120)])
     #expect(recordings[1].bytes > 0)
     #expect(RecordingLibrary.recordings(in: root, limit: 1, now: later).map(\.name) == ["a-newer"])
     #expect(RecordingLibrary.recordings(in: root.appendingPathComponent("missing")).isEmpty)
@@ -504,7 +859,7 @@ func sessionFolderRefusesAFolderThatHoldsARecordingFile(name: String) throws {
     // and gets no play buttons. So does the folder this app is recording into.
     let now = RecordingLibrary.recordings(in: root, active: older)
     #expect(now.map(\.isInProgress) == [true, true])
-    #expect(now.allSatisfy { $0.playbackRates.isEmpty })
+    #expect(now.allSatisfy { $0.playable.isEmpty })
 }
 
 @Test func anUnfinishedCopyIsNeverPlayedAndNeverReplaced() async throws {
@@ -513,7 +868,7 @@ func sessionFolderRefusesAFolderThatHoldsARecordingFile(name: String) throws {
     try folder.create()
     try await Fixtures.master(at: [0, 1, 2], in: folder.url)
     #expect(RecordingLibrary.isComplete(movie: folder.master))
-    #expect(RecordingLibrary.playableCopy(in: folder, framesPerSecond: 60) == nil)
+    #expect(RecordingLibrary.playableCopy(in: folder, kind: .original(framesPerSecond: 60)) == nil)
 
     // A copy cut off part way: the start of a real copy, without its index.
     let scratch = SessionFolder(url: try Fixtures.newFolder())
@@ -523,17 +878,17 @@ func sessionFolderRefusesAFolderThatHoldsARecordingFile(name: String) throws {
     let cut = folder.url.appendingPathComponent("timelapse-60fps.mov")
     try Data(try Data(contentsOf: full).prefix(4096)).write(to: cut, options: .withoutOverwriting)
     #expect(!RecordingLibrary.isComplete(movie: cut))
-    #expect(RecordingLibrary.playableCopy(in: folder, framesPerSecond: 60) == nil)
+    #expect(RecordingLibrary.playableCopy(in: folder, kind: .original(framesPerSecond: 60)) == nil)
 
     // The next attempt gets a new name and leaves the unfinished one alone.
-    let next = RecordingLibrary.nextCopyURL(in: folder, framesPerSecond: 60)
+    let next = RecordingLibrary.nextCopyURL(in: folder, kind: .original(framesPerSecond: 60))
     #expect(next.lastPathComponent == "timelapse-60fps-2.mov")
     _ = try await Retimer.retime(master: folder.master, to: next, framesPerSecond: 60)
-    #expect(RecordingLibrary.playableCopy(in: folder, framesPerSecond: 60) == next)
+    #expect(RecordingLibrary.playableCopy(in: folder, kind: .original(framesPerSecond: 60)) == next)
     #expect(try Data(contentsOf: cut).count == 4096)
-    #expect(RecordingLibrary.nextCopyURL(in: folder, framesPerSecond: 60).lastPathComponent == "timelapse-60fps-3.mov")
-    #expect(RecordingLibrary.nextCopyURL(in: folder, framesPerSecond: 120).lastPathComponent == "timelapse-120fps.mov")
-    #expect(RecordingLibrary.recordings(in: root, now: Date().addingTimeInterval(60)).first?.playbackRates == [60])
+    #expect(RecordingLibrary.nextCopyURL(in: folder, kind: .original(framesPerSecond: 60)).lastPathComponent == "timelapse-60fps-3.mov")
+    #expect(RecordingLibrary.nextCopyURL(in: folder, kind: .original(framesPerSecond: 120)).lastPathComponent == "timelapse-120fps.mov")
+    #expect(RecordingLibrary.recordings(in: root, now: Date().addingTimeInterval(60)).first?.playable == [.original(framesPerSecond: 60)])
 
     // Files that are not movies, or are empty, are not complete.
     let text = scratch.url.appendingPathComponent("notes.mov")
@@ -543,14 +898,133 @@ func sessionFolderRefusesAFolderThatHoldsARecordingFile(name: String) throws {
     try Data().write(to: empty, options: .withoutOverwriting)
     #expect(!RecordingLibrary.isComplete(movie: empty))
     #expect(!RecordingLibrary.isComplete(movie: scratch.url.appendingPathComponent("missing.mov")))
+
+    // A box whose 64-bit size runs far past the end of the file is the end of the search.
+    let huge = scratch.url.appendingPathComponent("huge.mov")
+    let box: [UInt8] = [0, 0, 0, 1] + Array("free".utf8) + [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xF0]
+    try Data(box + [UInt8](repeating: 0, count: 32)).write(to: huge, options: .withoutOverwriting)
+    #expect(!RecordingLibrary.isComplete(movie: huge) && !RecordingLibrary.isCurrent(copy: huge))
 }
 
-@Test func copyNamesRoundTrip() {
-    #expect(RecordingLibrary.copyName(framesPerSecond: 60, attempt: 1) == "timelapse-60fps.mov")
-    #expect(RecordingLibrary.copyName(framesPerSecond: 120, attempt: 3) == "timelapse-120fps-3.mov")
-    #expect(RecordingLibrary.parseCopyName("timelapse-60fps.mov")! == (60, 1))
-    #expect(RecordingLibrary.parseCopyName("timelapse-120fps-3.mov")! == (120, 3))
-    for name in ["timelapse-fps.mov", "timelapse-0fps.mov", "timelapse-60fps-0.mov", "master.mov", "timelapse-60fps.mov.txt"] {
+/// Copies made before they kept their keyframes and asked for full-rate playback are still
+/// on disk. They are never played again and never replaced: the next copy gets the next name.
+@Test func aCopyFromBeforeFullRatePlaybackIsNeverPlayedAndNeverReplaced() async throws {
+    let root = try Fixtures.newFolder()
+    let folder = SessionFolder(url: root.appendingPathComponent("session"))
+    try folder.create()
+    try await Fixtures.master(at: [0, 1, 2], in: folder.url)
+
+    // A whole movie without the metadata, under a copy's name: the master's own bytes.
+    let old = folder.url.appendingPathComponent("timelapse-120fps.mov")
+    let bytes = try Data(contentsOf: folder.master)
+    try bytes.write(to: old, options: .withoutOverwriting)
+    #expect(RecordingLibrary.isComplete(movie: old) && !RecordingLibrary.isCurrent(copy: old))
+    #expect(RecordingLibrary.playableCopy(in: folder, kind: .original(framesPerSecond: 120)) == nil)
+    #expect(RecordingLibrary.recordings(in: root, now: Date().addingTimeInterval(60)).first?.playable == [])
+
+    let next = RecordingLibrary.nextCopyURL(in: folder, kind: .original(framesPerSecond: 120))
+    #expect(next.lastPathComponent == "timelapse-120fps-2.mov")
+    _ = try await Retimer.retime(master: folder.master, to: next, framesPerSecond: 120)
+    #expect(RecordingLibrary.isCurrent(copy: next))
+    #expect(RecordingLibrary.playableCopy(in: folder, kind: .original(framesPerSecond: 120)) == next)
+    #expect(RecordingLibrary.recordings(in: root, now: Date().addingTimeInterval(60)).first?.playable == [.original(framesPerSecond: 120)])
+    #expect(try Data(contentsOf: old) == bytes)
+
+    // Not a movie, cut off, or missing: not current either.
+    let cut = root.appendingPathComponent("cut.mov")
+    try Data(try Data(contentsOf: next).prefix(4096)).write(to: cut, options: .withoutOverwriting)
+    #expect(!RecordingLibrary.isCurrent(copy: cut))
+    #expect(!RecordingLibrary.isCurrent(copy: root.appendingPathComponent("missing.mov")))
+}
+
+/// Share copies and re-timed copies sit side by side: each kind has its own names, and one
+/// kind is never taken for the other.
+@Test func shareCopiesAreListedBesideReTimedOnes() async throws {
+    typealias Kind = RecordingLibrary.Copy.Kind
+    let root = try Fixtures.newFolder()
+    let folder = SessionFolder(url: root.appendingPathComponent("session"))
+    try folder.create()
+    try await Fixtures.master(at: [0, 1, 2], in: folder.url)
+    let later = Date().addingTimeInterval(60)
+    let share = Kind.share(speed: .x120, height: 1080)
+
+    let first = RecordingLibrary.nextCopyURL(in: folder, kind: share)
+    #expect(first.lastPathComponent == "share-1080p-120x.mp4")
+    #expect(RecordingLibrary.playableCopy(in: folder, kind: share) == nil)
+    _ = try await ShareExporter.export(master: folder.master, to: first, preset: .init(speed: .x120))
+    _ = try await Retimer.retime(master: folder.master, to: RecordingLibrary.nextCopyURL(in: folder, kind: .original(framesPerSecond: 60)), framesPerSecond: 60)
+
+    #expect(RecordingLibrary.playableCopy(in: folder, kind: share) == first)
+    #expect(RecordingLibrary.playableCopy(in: folder, kind: .standard) == nil)
+    #expect(RecordingLibrary.playableCopy(in: folder, kind: .share(speed: .x120, height: 1440)) == nil)
+    #expect(RecordingLibrary.recordings(in: root, now: later).first?.playable == [share, .original(framesPerSecond: 60)])
+
+    // A share copy cut off part way is never played and never replaced.
+    let cut = folder.url.appendingPathComponent("share-1080p-60x.mp4")
+    try Data(try Data(contentsOf: first).prefix(64)).write(to: cut, options: .withoutOverwriting)
+    #expect(RecordingLibrary.playableCopy(in: folder, kind: .standard) == nil)
+    #expect(RecordingLibrary.nextCopyURL(in: folder, kind: .standard).lastPathComponent == "share-1080p-60x-2.mp4")
+    #expect(RecordingLibrary.recordings(in: root, now: later).first?.playable.contains(.standard) == false)
+}
+
+/// The app names each copy by how long it plays.
+@Test func copiesAreLabelledByHowLongTheyPlay() {
+    typealias Kind = RecordingLibrary.Copy.Kind
+    #expect(Kind.share(speed: .x60, height: 1080).seconds(masterFrames: 2201) == 2201.0 / 60)
+    #expect(Kind.share(speed: .x480, height: 1080).seconds(masterFrames: 2201) == 276.0 / 60)
+    #expect(Kind.original(framesPerSecond: 120).seconds(masterFrames: 2201) == 2201.0 / 120)
+    let labels: [(Double, String)] = [
+        (0, "1 s"), (0.4, "1 s"), (4.6, "5 s"), (36.7, "37 s"), (59.4, "59 s"), (60, "1 min"),
+        (125, "2 min 5 s"), (480, "8 min"), (3600, "1 h"), (3780, "1 h 3 min"),
+    ]
+    for (seconds, label) in labels {
+        #expect(RecordingLibrary.lengthLabel(seconds: seconds) == label)
+    }
+}
+
+@Test func copyNamesRoundTrip() throws {
+    typealias Kind = RecordingLibrary.Copy.Kind
+    let names: [(Kind, Int, String)] = [
+        (.original(framesPerSecond: 60), 1, "timelapse-60fps.mov"),
+        (.original(framesPerSecond: 120), 3, "timelapse-120fps-3.mov"),
+        (.share(speed: .x60, height: 1080), 1, "share-1080p-60x.mp4"),
+        (.share(speed: .x480, height: 1440), 12, "share-1440p-480x-12.mp4"),
+    ]
+    for (kind, attempt, name) in names {
+        #expect(RecordingLibrary.copyName(kind, attempt: attempt) == name)
+        let parsed = try #require(RecordingLibrary.parseCopyName(name), "\(name)")
+        #expect(parsed.kind == kind && parsed.attempt == attempt, "\(name)")
+    }
+    for speed in ShareExporter.Speed.allCases {
+        let kind = Kind.share(speed: speed, height: 1080)
+        #expect(RecordingLibrary.parseCopyName(RecordingLibrary.copyName(kind))?.kind == kind)
+    }
+    #expect(Kind.standard == .share(speed: .x60, height: 1080))
+    // Neither kind's name is read as the other's, and a speed or height that is not offered is no copy.
+    for name in ["timelapse-fps.mov", "timelapse-0fps.mov", "timelapse-60fps-0.mov", "master.mov", "timelapse-60fps.mov.txt",
+                 "timelapse-60fps.mp4", "share-1080p-60x.mov", "share-1080p-90x.mp4", "share-1080p-60x-0.mp4",
+                 "share-60x.mp4", "share-9999p-60x.mp4", "share-1080p-60x.mp4.sb-12345678-abcdef"] {
         #expect(RecordingLibrary.parseCopyName(name) == nil, "\(name)")
     }
+}
+
+@Test func copyMenuNamesEachCopyByHowLongItPlays() {
+    let menu = CopyMenu(masterFrames: 2201)
+    #expect(menu.sections.map(\.title) == ["Share (1080p, small)", "Original (full size)"])
+    let items = menu.sections.flatMap(\.items)
+    #expect(items.map(\.title) == [
+        "37 s · 60×", "18 s · 120×", "9 s · 240×", "5 s · 480×",
+        "37 s · Original (60 fps)", "18 s · Original (120 fps)",
+    ])
+    #expect(items.map(\.kind) == [
+        .share(speed: .x60, height: 1080), .share(speed: .x120, height: 1080),
+        .share(speed: .x240, height: 1080), .share(speed: .x480, height: 1080),
+        .original(framesPerSecond: 60), .original(framesPerSecond: 120),
+    ])
+    #expect(menu.text.contains("  37 s · 60×"))
+}
+
+@Test func copyMenuWithoutAFrameCountHasTheBareNames() {
+    let items = CopyMenu(masterFrames: nil).sections.flatMap(\.items)
+    #expect(items.map(\.title) == ["60×", "120×", "240×", "480×", "Original (60 fps)", "Original (120 fps)"])
 }

@@ -10,6 +10,8 @@ point is Hustl, which stores a PNG per second and encodes afterwards.
 - `swift test` runs the unit tests (Swift Testing).
 - `swift run hz record --seconds 10 --out <new folder>` records the main display.
 - `swift run hz export <folder> --fps 60` makes a playback copy without re-encoding.
+- `swift run hz export <folder> --share` makes a small 1080p H.264 copy to share
+  (`--speed 60|120|240|480`, `--height`, `--quality`).
 - `script/build_app.sh [--run]` builds the dev menu-bar app ("OneHertz Dev", bundle id
   `design.kelsy.onehertz.dev`) into a new `dist/OneHertz-<time>/OneHertz.app` and signs it
   with the identity in `.local/signing-identity` (git-ignored; a local development
@@ -24,8 +26,16 @@ point is Hustl, which stores a PNG per second and encodes afterwards.
   ("OneHertz", `design.kelsy.onehertz`, Developer ID, hardened runtime, no local paths in
   the bundle, the update feed URL and EdDSA public key in Info.plist), then a signed,
   notarized and stapled `OneHertz.dmg` and an EdDSA-signed `appcast.xml` in a new
-  `dist/release-<version>-<time>/`. It needs `docs/releases/<version>.md`. It publishes
+  `dist/release-<version>-<time>/`. Its release note is the version's section of `CHANGELOG.md`. It publishes
   nothing. See `docs/RELEASING.md`.
+- `script/make_dmg.sh <OneHertz.app> <new folder>` makes the disk image with its designed
+  window (background drawn by `script/dmg_background.swift`, layout by a pinned dmgbuild
+  run through `uvx`, which needs uv). `release.sh` calls it; run it alone to see a change.
+- `swift run OneHertzSnapshots <new folder>` draws the app's views offscreen, in the light
+  and dark appearance, into `full/` (PNGs) and `look/` (small JPEG review copies), and
+  writes `labels.txt` with the text a person would read. It makes its own scratch library
+  of tiny synthetic recordings in `library/`. An existing folder is an error. It never
+  plays, records or reads the real library.
 - `script/export_public.sh <new folder> --author "..."` makes the scrubbed one-commit copy
   for the public repository (with `--onto <public repository>`, the next commit on top of
   its history), and `script/check_public.sh <folder> [--history]` looks for
@@ -49,6 +59,8 @@ repo:
 - The two writes into existing files are in `script/release.sh`, each into a file that
   same run has just made: `stapler staple` adds Apple's notarization ticket to the disk
   image, and Sparkle's `sign_update` adds its EdDSA signature to `appcast.xml`.
+- `OneHertzSnapshots` sets made-up creation and modification dates on the scratch masters
+  it has just written, so its pictures show the same days every run. It changes no content.
 
 ## Privacy and the public copy
 
@@ -88,10 +100,37 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   P3-D65 / sRGB / BT.601. Do not "correct" the matrix to BT.709.
 - Context: `context.jsonl`, one line per frame with the frontmost app, idle seconds and
   input counts. No window titles, typed text or URLs.
-- Playback: `hz export` re-times the same compressed frames to 60 or 120 fps.
+- Playback: `hz export` re-times the same compressed frames to 60 or 120 fps. Two things
+  a copy needs beyond timing (`research/2026-11-30/playback-copies`): the master's
+  keyframe flags, which `CMReadySampleBuffer(dataBuffer:…)` drops and `Retimer` sets again
+  on the rebuilt buffer, and the full-rate playback metadata, without which QuickTime
+  Player and Photos play a movie of 85 fps or more as a slow-motion clip (seen to work in
+  QuickTime Player; Photos is unchecked). The app does not play a copy that lacks the
+  metadata; it makes the next numbered one.
+- Sharing: `ShareExporter` decodes the master and encodes it again as 1080p H.264 High,
+  8-bit 4:2:0, limited range, quality 0.56, a keyframe every two seconds, in
+  `share-<height>p-<speed>x.mp4`. It is always 60 fps, under the 85 fps at which Apple's
+  players slow a movie down, so speed is a frame step: 60x keeps every frame, 120x, 240x
+  and 480x every second, fourth and eighth. The reader is asked for limited-range 4:2:0
+  and the writer's settings say BT.709 / sRGB / BT.709, which makes AVFoundation convert
+  the P3 pixels; `shareCopyConvertsDisplayP3ToBT709` holds it to 3 levels. There is no AV1
+  encoder on the Mac. Faststart (`shouldOptimizeForNetworkUse`) stays off: it leaves a
+  staging file as large as the movie beside every output. Measurements:
+  `research/2026-11-30/share-export`.
+- Copies: `RecordingLibrary.Copy.Kind` is `.original(framesPerSecond:)`
+  (`timelapse-<fps>fps.mov`, as large as the master) or `.share(speed:height:)`, and the
+  file name carries it. A new attempt gets the next free name (`-2`, `-3`); nothing
+  replaces an unfinished or outdated copy.
 - App: `RecorderModel` drives both the menu-bar item and a control window that opens at
   launch and on reopen (a crowded menu bar, the notch or Bartender can hide a new item).
-  The recordings list reads `~/Movies/onehertz` and only reads.
+  The recordings list reads `~/Movies/onehertz` and only reads. Each row has one play
+  button for the standard copy (share, 60x) and a menu of the other speeds and the two
+  full-size copies, each named by how long it plays; a share copy shows its progress.
+  The code lives in three targets: `OneHertzUI` holds the views and the model,
+  `OneHertzApp` is the entry point and the icon, and `OneHertzSnapshots` renders the views
+  offscreen. `RecorderModel` takes the library folder (a tool can draw the idle menu on a
+  scratch library), and `RecordingRow` takes plain values, so a tool can draw a row in
+  any state. `CopyMenu` in core describes the row's menu as plain values.
 - Updates: a dev build's `AppUpdater` rebuilds its checkout. A public build's
   `ReleaseUpdater` runs Sparkle 2 (pinned exactly), only when Info.plist names a feed and
   key. Automatic checks stay off until the person agrees; a background find marks the
@@ -118,10 +157,19 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   cooperative pool. Swift has one cooperative thread per core; a few blocked reads at once
   used them all and hung CI on the eight-core mini.
   `morePlaybackCopiesAtOnceThanCoresAllFinish` hangs if one slips back in.
+- Before making an `AVAssetWriterInput`, ask the writer `canApply(outputSettings:)`: an
+  input made with settings it refuses raises an exception Swift cannot catch. The Mac's
+  hardware encoder serves 32 sessions at once and refuses the settings past that, so
+  `ShareExporter` runs two encodes at a time through a `Gate`, and the tests' master
+  fixture takes turns the same way.
 - CI runs only on the Mac mini: `runs-on: [self-hosted, mini]`, one job per workflow, a
   `timeout-minutes`, artifacts only on failure. Never name a hosted runner.
 - CI tests use synthetic frames. They must not capture the screen and must not need
   `ffmpeg`, which is not on the mini's non-interactive path.
+- Screen-control tools cannot see a menu-bar-only app, and an open SwiftUI menu cannot be
+  drawn offscreen. Check a view change with `OneHertzSnapshots`: read `labels.txt` first,
+  then the `look/` copies. Check an open menu by its text. CI builds the tool but does not
+  run it.
 - Live capture and performance tests run locally on the MacBook. They need Screen
   Recording permission and the real display.
 - `main` is protected by the required `test` check. Changes land through PRs.

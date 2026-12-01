@@ -18,8 +18,12 @@ private struct HertzMark: Shape {
     }
 }
 
-struct MenuBarMark: View {
+package struct MenuBarMark: View {
     let model: RecorderModel
+
+    package init(model: RecorderModel) {
+        self.model = model
+    }
 
     private var status: (symbol: String, label: String) {
         switch model.phase {
@@ -37,7 +41,7 @@ struct MenuBarMark: View {
         return ("circle", "Ready")
     }
 
-    var body: some View {
+    package var body: some View {
         HStack(spacing: 3) {
             HertzMark()
                 .stroke(style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))

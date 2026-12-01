@@ -57,6 +57,8 @@ All of this lives in your keychain or in `.local/`, which git ignores.
    `.local/update-feed-url`; it is built into every copy, so choose it once.
 5. **Your private words**, for `script/check_public.sh`: names, handles, machine names and
    private project names, one per line, in `.local/private-words`.
+6. **uv** (`brew install uv`), which runs the pinned dmgbuild that lays out the disk image
+   window.
 
 The first time `codesign`, `generate_keys` or `sign_update` use a key, macOS asks whether
 to allow it. Choose Always Allow.
@@ -64,8 +66,9 @@ to allow it. Choose Always Allow.
 ## Each release
 
 1. **Version and notes.** Raise `OneHertz.version` in `Sources/OneHertzCore/OneHertz.swift`
-   and write `docs/releases/<version>.md`: plain text, shown in the update window and on
-   the release page. Land both through a PR and pull `main`.
+   and turn `## Unreleased` in `CHANGELOG.md` into `## <version>, <date>`, with a fresh
+   empty `## Unreleased` above it. That section is the release note, shown in the update
+   window and on the release page. Land both through a PR and pull `main`.
 2. **Publish the source**, so the release's tag points at the code it was built from:
 
    ```sh
@@ -77,7 +80,8 @@ to allow it. Choose Always Allow.
    Read what the new commit changes, then push it from that folder.
 3. **Build.** Run `script/release.sh` in the private checkout, with no uncommitted edits.
    It builds the app with the feed URL and public key in its Info.plist, checks that no
-   path from your Mac is inside it, makes and signs the disk image, waits for Apple's
+   path from your Mac is inside it, makes the disk image with its window
+   (`script/make_dmg.sh`) and signs it, waits for Apple's
    notarization, staples the ticket, checks the image and the app with Gatekeeper, signs
    the stapled image with the update key, and writes and signs `appcast.xml`. Everything
    lands in a new `dist/release-<version>-<time>/` folder.
@@ -86,6 +90,24 @@ to allow it. Choose Always Allow.
    mark a release as a pre-release: `latest` skips those, and so would every update check.
 5. **Check.** In the previous release, Check for Updates… offers the new version. (0.2.0 is
    the first release with updates, so there is no older copy to try it from.)
+
+## The disk image window
+
+Opening `OneHertz.dmg` shows a fixed window: OneHertz on the left, Applications on the
+right, and between them a dial's second ticks with the red bead at twelve and a hand-inked
+arrow following the dial across, over the icon's tray color and dot grid. The volume shows
+the app icon.
+
+- `script/make_dmg.sh <OneHertz.app> <new folder>` makes the image, unsigned, so a design
+  change can be checked on any build: open the image it makes. The window's size and the
+  icon positions are set at the top of that script and nowhere else.
+- `script/dmg_background.swift` draws the background at 1x and 2x for that layout, and
+  `script/dmg_settings.py` tells dmgbuild where everything goes. dmgbuild writes the
+  window's `.DS_Store` directly, without Finder or AppleScript, so every build looks the
+  same, and `make_dmg.sh` checks the result: both icons, the link, the background, the
+  volume icon, and no path from your Mac in the layout.
+- Finder draws icon labels in black over any background picture and has no dark variant,
+  so the window is light in both appearances; only its title bar follows the system.
 
 ## How updates work
 
