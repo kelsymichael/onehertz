@@ -165,7 +165,7 @@ package struct RecordingRow: View {
     /// The menu behind the share button. A recording that was not closed cleanly has no
     /// frame count to name the lengths by.
     package var copyMenu: CopyMenu {
-        CopyMenu(masterFrames: recording.summary?.frames)
+        CopyMenu(masterFrames: recording.summary?.frames, away: recording.away)
     }
 
     package func help(for kind: RecordingLibrary.Copy.Kind) -> String {
@@ -193,8 +193,12 @@ package struct RecordingRow: View {
 
     package var metaHelp: String {
         guard status == nil, let summary = recording.summary else { return "" }
-        let speed = if case .share(let speed, _) = primary { "\(speed.rawValue)×" } else { "full-size" }
-        return "Recorded for \(Format.clock(summary.seconds)). The \(speed) copy plays in \(playLength)."
+        guard case .share(let speed, _) = primary else {
+            return "Recorded for \(Format.clock(summary.seconds)). The full-size copy plays in \(playLength)."
+        }
+        let skipped = recording.away?.skippedFrames ?? 0
+        let away = skipped > 0 ? ", leaving out \(RecordingLibrary.lengthLabel(seconds: Double(skipped))) away" : ""
+        return "Recorded for \(Format.clock(summary.seconds)). The \(speed.rawValue)× copy plays in \(playLength)\(away)."
     }
 
     /// Text that replaces the lengths: still recording, making a copy, or never closed.
@@ -212,7 +216,7 @@ package struct RecordingRow: View {
     }
 
     private var playLength: String {
-        RecordingLibrary.lengthLabel(seconds: primary.seconds(masterFrames: recording.summary?.frames ?? 0))
+        RecordingLibrary.lengthLabel(seconds: primary.seconds(masterFrames: recording.summary?.frames ?? 0, away: recording.away))
     }
 }
 

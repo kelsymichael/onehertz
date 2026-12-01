@@ -13,10 +13,12 @@ public struct Recording: Identifiable, Sendable, Equatable {
     public let playable: Set<RecordingLibrary.Copy.Kind>
     /// When the master was created, which is when the recording started.
     public let created: Date?
+    /// The time away its share copies leave out, once it has been measured.
+    public var away: TimeAway?
 
     public init(
         folder: SessionFolder, summary: ScreenRecorder.Summary?, bytes: Int, isInProgress: Bool,
-        playable: Set<RecordingLibrary.Copy.Kind>, created: Date?
+        playable: Set<RecordingLibrary.Copy.Kind>, created: Date?, away: TimeAway? = nil
     ) {
         self.folder = folder
         self.summary = summary
@@ -24,6 +26,7 @@ public struct Recording: Identifiable, Sendable, Equatable {
         self.isInProgress = isInProgress
         self.playable = playable
         self.created = created
+        self.away = away
     }
 
     public var id: String { folder.url.path }
@@ -73,8 +76,8 @@ public enum RecordingLibrary {
         public enum Kind: Sendable, Hashable {
             /// The master's own compressed frames, re-timed: `timelapse-60fps.mov`.
             case original(framesPerSecond: Int)
-            /// A small re-encoded copy at 60 fps, up to `height` pixels tall:
-            /// `share-1080p-60x.mp4`.
+            /// A small re-encoded copy at 60 fps, up to `height` pixels tall, that leaves out
+            /// time away: `share-1080p-60x.mp4`.
             case share(speed: ShareExporter.Speed, height: Int)
 
             /// The height of the share copies the app makes.
@@ -82,13 +85,15 @@ public enum RecordingLibrary {
             /// The copy offered first: every frame, 1080p.
             public static let standard = Kind.share(speed: .x60, height: standardHeight)
 
-            /// How long this kind of copy of a master with `masterFrames` frames plays.
-            public func seconds(masterFrames: Int) -> Double {
+            /// How long this kind of copy of a master with `masterFrames` frames plays. A share
+            /// copy leaves out `away`; an original keeps every frame.
+            public func seconds(masterFrames: Int, away: TimeAway? = nil) -> Double {
                 switch self {
                 case .original(let rate):
                     Double(masterFrames) / Double(max(1, rate))
                 case .share(let speed, _):
-                    Double(speed.frames(from: masterFrames)) / Double(ShareExporter.framesPerSecond)
+                    Double(ShareExporter.frames(from: masterFrames, speed: speed, away: away ?? .none))
+                        / Double(ShareExporter.framesPerSecond)
                 }
             }
         }
@@ -115,8 +120,7 @@ public enum RecordingLibrary {
             let current: Bool
             switch kind {
             case .original: current = isCurrent(copy: url)
-            // Share copies are 60 fps and their keyframes are the encoder's own.
-            case .share: current = true
+            case .share: current = isCurrent(shareCopy: url)
             }
             return Copy(url: url, kind: kind, attempt: attempt,
                         isComplete: isComplete(movie: url), isCurrent: current)
@@ -193,6 +197,18 @@ public enum RecordingLibrary {
     /// the same change that made them keep the master's keyframes, so one check finds a copy
     /// with either fault. Reads the movie's index, not its frames.
     public static func isCurrent(copy url: URL) -> Bool {
+        carries(fullRateKey, in: url)
+    }
+
+    /// True when a complete share copy says how much time away it left out. Share copies from
+    /// before they left anything out play every frame of the walk-aways, so they are not played
+    /// again. Reads the movie's index, not its frames.
+    public static func isCurrent(shareCopy url: URL) -> Bool {
+        carries(ShareExporter.timeAwayMarker, in: url)
+    }
+
+    /// True when the movie's index holds `key`, a metadata key or words in its metadata.
+    private static func carries(_ key: String, in url: URL) -> Bool {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
         // An index is a few bytes per frame; one this large is not a copy this app made.
@@ -200,7 +216,7 @@ public enum RecordingLibrary {
               (try? handle.seek(toOffset: index.offset)) != nil,
               let box = try? handle.read(upToCount: Int(index.size))
         else { return false }
-        return box.range(of: Data(fullRateKey.utf8)) != nil
+        return box.range(of: Data(key.utf8)) != nil
     }
 
     /// Where the movie's index (its top-level `moov` box) sits, if it has one.

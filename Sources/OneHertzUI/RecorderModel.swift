@@ -67,6 +67,9 @@ package final class RecorderModel {
     /// How far each of them has got, 0 to 1. A re-timed copy takes milliseconds and never
     /// reports; a share copy decodes every frame and takes seconds.
     private var exportProgress: [ExportKey: Double] = [:]
+    /// The time away found in each closed recording, by its id. A closed master never changes.
+    private var measuredAway: [String: TimeAway] = [:]
+    private var isMeasuringAway = false
 
     private struct ExportKey: Hashable {
         let recording: String
@@ -233,9 +236,33 @@ package final class RecorderModel {
     // MARK: Recordings
 
     func refresh() {
-        recordings = RecordingLibrary.recordings(in: root, limit: .max, active: folder)
+        recordings = RecordingLibrary.recordings(in: root, limit: .max, active: folder).map(withAway)
         displays = Self.connectedDisplays()
         loginItem = Self.currentLoginItem()
+        measureAway()
+    }
+
+    private func withAway(_ recording: Recording) -> Recording {
+        var recording = recording
+        recording.away = measuredAway[recording.id]
+        return recording
+    }
+
+    /// Finds the time away in closed recordings not yet measured, so their rows and menus
+    /// name the length their share copies will play. Reads logs and indexes, not frames.
+    private func measureAway() {
+        guard !isMeasuringAway else { return }
+        let pending = recordings.filter { !$0.isInProgress && $0.summary != nil && measuredAway[$0.id] == nil }
+        guard !pending.isEmpty else { return }
+        isMeasuringAway = true
+        Task {
+            for recording in pending {
+                measuredAway[recording.id] = (try? await TimeAway.measure(folder: recording.folder)) ?? TimeAway.none
+            }
+            isMeasuringAway = false
+            recordings = recordings.map(withAway)
+            measureAway()
+        }
     }
 
     /// The copy being made of this recording, and how far it has got (0 to 1). With several
@@ -263,8 +290,9 @@ package final class RecorderModel {
                 case .original(let rate):
                     _ = try await Retimer.retime(master: master, to: output, framesPerSecond: rate)
                 case .share(let speed, let height):
+                    let away = (try? await TimeAway.measure(folder: recording.folder)) ?? TimeAway.none
                     _ = try await ShareExporter.export(
-                        master: master, to: output, preset: .init(height: height, speed: speed)
+                        master: master, to: output, preset: .init(height: height, speed: speed), away: away
                     ) { fraction in
                         Task { @MainActor [weak self] in self?.exportReached(fraction, for: key) }
                     }

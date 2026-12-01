@@ -12,9 +12,12 @@ enum Command {
           Make a playback copy: every captured frame gets one frame interval. No re-encode,
           so the copy is as large as the master.
       hz export <FOLDER or master.mov> --share [--speed 60|120|240|480] [--height 1080]
-                [--quality 0-1] [--out FILE.mp4]
+                [--quality 0-1] [--keep-away] [--out FILE.mp4]
           Make a small copy to share: H.264 at 60 fps, scaled down. --speed is how many
           times faster than the recording it plays: 60 keeps every frame, 120 every second.
+          It leaves out time away (2 minutes or more with no input and nothing happening
+          on screen, and locked time) and holds a marked frame where each gap was;
+          --keep-away keeps every frame.
       hz --version
 
     hz never overwrites or deletes a file.
@@ -128,6 +131,7 @@ enum Command {
         var speed: ShareExporter.Speed?
         var height: Int?
         var quality: Double?
+        var keepAway = false
         var parser = Arguments(arguments)
         while let argument = parser.next() {
             switch argument {
@@ -150,6 +154,7 @@ enum Command {
             case "--quality":
                 guard let value = Double(try parser.value(for: argument)), (0...1).contains(value) else { throw UsageError("--quality needs a number from 0 to 1.") }
                 quality = value
+            case "--keep-away": keepAway = true
             case "--out": out = try parser.path(for: argument)
             case _ where argument.hasPrefix("--"): throw UsageError("Unknown option \(argument).")
             case "": throw UsageError("The folder or movie to export is an empty path.")
@@ -160,8 +165,8 @@ enum Command {
         }
         guard let source else { throw UsageError("Give the session folder or master movie to export.") }
         if share, fps != nil { throw UsageError("A share copy is always 60 fps. Choose its speed with --speed.") }
-        if !share, speed != nil || height != nil || quality != nil {
-            throw UsageError("--speed, --height and --quality belong to --share.")
+        if !share, speed != nil || height != nil || quality != nil || keepAway {
+            throw UsageError("--speed, --height, --quality and --keep-away belong to --share.")
         }
 
         var isFolder: ObjCBool = false
@@ -181,13 +186,19 @@ enum Command {
             if let quality { preset.quality = quality }
             let output = out.map { URL(fileURLWithPath: $0).standardizedFileURL }
                 ?? folder.appendingPathComponent(RecordingLibrary.copyName(.share(speed: preset.speed, height: preset.height)))
+            let away = keepAway ? TimeAway.none : try await TimeAway.measure(folder: SessionFolder(url: folder))
+            // A copy that keeps every frame says so, and the app does not play it in place of one that leaves time away out.
             // Progress on one line, only when a person is watching.
             let watched = isatty(STDERR_FILENO) == 1
-            let result = try await ShareExporter.export(master: master, to: output, preset: preset) { fraction in
+            let result = try await ShareExporter.export(master: master, to: output, preset: preset, away: away, keepAll: keepAway) { fraction in
                 guard watched else { return }
                 try? FileHandle.standardError.write(contentsOf: Data("\r\(Int(fraction * 100))%".utf8))
             }
             if watched { try? FileHandle.standardError.write(contentsOf: Data("\r    \r".utf8)) }
+            if result.skippedFrames > 0 {
+                print("Left out \(RecordingLibrary.lengthLabel(seconds: Double(result.skippedFrames))) away "
+                    + "(\(result.skippedFrames) frames, \(result.holds) marked \(result.holds == 1 ? "gap" : "gaps")).")
+            }
             print("\(result.masterFrames) frames → \(result.frames) at \(preset.speed.rawValue)×, "
                 + "\(String(format: "%.1f", result.seconds)) s at \(ShareExporter.framesPerSecond) fps, "
                 + "\(result.width)×\(result.height), \(String(format: "%.1f", Double(result.bytes) / 1_000_000)) MB, in \(elapsed())")

@@ -22,6 +22,9 @@ public struct ContextSample: Codable, Sendable, Equatable {
     public var keys: Int
     public var clicks: Int
     public var scrolls: Int
+    /// About how many pixels of the screen changed since the previous frame (`ScreenChange`):
+    /// 0 for a repeated frame. Absent in recordings made before it was measured.
+    public var changed: Int? = nil
 }
 
 /// Samples context once per frame and appends it to a JSON-lines file.
@@ -59,8 +62,8 @@ public final class ContextLog: @unchecked Sendable {
     }
 
     /// Samples now and appends one line.
-    public func record(frame: Int, at seconds: Double, repeated: Bool) throws {
-        try append(sample(frame: frame, at: seconds, repeated: repeated))
+    public func record(frame: Int, at seconds: Double, repeated: Bool, changed: Int? = nil) throws {
+        try append(sample(frame: frame, at: seconds, repeated: repeated, changed: changed))
     }
 
     public func append(_ sample: ContextSample) throws {
@@ -69,7 +72,7 @@ public final class ContextLog: @unchecked Sendable {
         try handle.write(contentsOf: line)
     }
 
-    func sample(frame: Int, at seconds: Double, repeated: Bool) -> ContextSample {
+    func sample(frame: Int, at seconds: Double, repeated: Bool, changed: Int? = nil) -> ContextSample {
         func delta(_ type: CGEventType) -> Int {
             let now = count(type)
             let before = counters[type] ?? now
@@ -84,6 +87,7 @@ public final class ContextLog: @unchecked Sendable {
             idle: CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput),
             keys: delta(.keyDown),
             clicks: delta(.leftMouseDown) + delta(.rightMouseDown),
-            scrolls: delta(.scrollWheel))
+            scrolls: delta(.scrollWheel),
+            changed: changed)
     }
 }

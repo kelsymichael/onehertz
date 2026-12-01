@@ -83,6 +83,23 @@ To make the play button open a faster copy, click the gear at the bottom of the 
 and choose a **Play Button Speed**. Copies are saved beside the recording and never
 replace anything.
 
+### Time away is left out of copies to share
+
+If you leave your Mac, the copies from the play and share buttons skip that time. They
+leave out:
+
+1. any two minutes or more when nobody touched the keyboard or pointer **and** nothing
+   moved on screen;
+2. any time the screen was locked.
+
+Where a long gap was, the copy holds the last frame for a second, darkened, with how much
+time was skipped, for example **+27 min**. Anything still moving keeps its stretch: a
+render you are watching, a reply streaming in, even a small spinner. The row's length
+counts the copy without the gaps.
+
+The recording itself keeps every frame. To watch all of it, choose **Original** from the
+share button.
+
 ## Find your recordings
 
 Everything is in `~/Movies/onehertz`, one folder per recording, named for when it started.
@@ -93,8 +110,9 @@ Each folder holds:
 
 1. `master.mov`, the recording itself, one frame per second at your display's full size;
 2. `context.jsonl`, one line per frame: which app was in front, seconds since your last
-   input, and how many keys, clicks and scrolls happened in that second. It never records
-   which keys, window titles, typed text or web addresses;
+   input, how many keys, clicks and scrolls happened in that second, and about how many
+   pixels of the screen changed. It never records which keys, window titles, typed text
+   or web addresses;
 3. any copies you made.
 
 Nothing leaves your Mac. Updating or removing OneHertz never touches this folder, so back

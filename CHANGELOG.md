@@ -6,6 +6,21 @@ the source but not yet in a download are listed under Unreleased.
 
 ## Unreleased
 
+## 0.5.0 (alpha), 2026-12-01
+
+- **Share copies leave out time away.** When nobody touches the keyboard or pointer for
+  two minutes and nothing moves on screen, or the screen is locked, the copy skips ahead
+  and holds the last frame for a second, darkened and marked with the time skipped
+  ("+27 min"). Anything still moving keeps its stretch, down to an agent's spinner, so a
+  render you watch or a reply you wait for stays in. The recording itself keeps every
+  frame, and the Original copies still play all of it. Each row's length counts the copy
+  without the time away: a 37-minute recording that was 27 minutes away plays in 6
+  seconds at 120×. Copies made before this keep their names and are not played again;
+  the next one gets a new name.
+- New recordings note how much of the screen changed each second, so the copy can tell
+  watching from walking away. Older recordings are judged from the size of each frame in
+  the recording, which is coarser.
+
 ## 0.4.0 (alpha), 2026-12-01
 
 - **A new window.** A card at the top shows whether OneHertz is ready or recording, which

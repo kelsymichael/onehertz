@@ -98,8 +98,17 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
 - Colour: the `xf44` buffers arrive untagged and are BT.601 matrix, full range (measured,
   see `research/2026-11-18/live-spike/Spike3-results.txt`). The master is tagged
   P3-D65 / sRGB / BT.601. Do not "correct" the matrix to BT.709.
-- Context: `context.jsonl`, one line per frame with the frontmost app, idle seconds and
-  input counts. No window titles, typed text or URLs.
+- Context: `context.jsonl`, one line per frame with the frontmost app, idle seconds, input
+  counts and `changed`, about how many pixels changed since the previous frame
+  (`ScreenChange`: the luma plane at every fourth pixel across and down, a change over
+  24/255; 0 for a repeat). No window titles, typed text or URLs.
+- Time away: `TimeAway` finds what share copies leave out: two minutes or more with no
+  input and nothing happening on screen, plus every frame with `com.apple.loginwindow` in
+  front (locked). A change counts as something happening only with another within 20
+  frames, so the once-a-minute menu-bar clock does not. Recordings from before `changed`
+  are judged by frame size from the master's index (over 2,000 bytes at 5K, scaled by area;
+  a keyframe and the five frames after it unread). It reads the log and the index, never
+  the frames. Measurements: `research/2026-12-01/time-away`.
 - Playback: `hz export` re-times the same compressed frames to 60 or 120 fps. Two things
   a copy needs beyond timing (`research/2026-11-30/playback-copies`): the master's
   keyframe flags, which `CMReadySampleBuffer(dataBuffer:…)` drops and `Retimer` sets again
@@ -113,7 +122,11 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   players slow a movie down, so speed is a frame step: 60x keeps every frame, 120x, 240x
   and 480x every second, fourth and eighth. The reader is asked for limited-range 4:2:0
   and the writer's settings say BT.709 / sRGB / BT.709, which makes AVFoundation convert
-  the P3 pixels; `shareCopyConvertsDisplayP3ToBT709` holds it to 3 levels. There is no AV1
+  the P3 pixels; `shareCopyConvertsDisplayP3ToBT709` holds it to 3 levels. It leaves out
+  time away and puts a one-second `HoldFrame` (the frame before, darkened, "+27 min") at
+  each gap of two minutes or more. Its description says "time away left out"; a share
+  copy without those words predates this and is not played (MPEG-4 keeps a description
+  but drops QuickTime metadata keys). There is no AV1
   encoder on the Mac. Faststart (`shouldOptimizeForNetworkUse`) stays off: it leaves a
   staging file as large as the movie beside every output. Measurements:
   `research/2026-11-30/share-export`.

@@ -86,6 +86,8 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
     private var context: ContextLog?
     private var ticker: DispatchSourceTimer?
     private var latest = LatestFrame<CVReadOnlyPixelBuffer>()
+    /// The frame the last tick wrote, to measure how much the next fresh one changed.
+    private var previous: CVReadOnlyPixelBuffer?
     private var origin: CMTime?
     private var repeated = 0
     private var dropped = 0
@@ -186,6 +188,7 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
             self.stream = nil
             self.writer = nil
             latest = LatestFrame()
+            previous = nil
             return result
         }
         guard let writer else { throw OneHertzError.writerFailed("the recorder was not running") }
@@ -263,7 +266,13 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
             let isRepeat = !latest.isFresh
             latest.markWritten()
             if isRepeat { repeated += 1 }
-            try context?.record(frame: writer.frameCount - 1, at: writer.lastTime.seconds, repeated: isRepeat)
+            // A repeated frame changed nothing. A fresh one may still be the same picture
+            // delivered again, so it is measured.
+            let changed: Int? = isRepeat ? 0 : previous.flatMap { old in
+                old.withUnsafeBuffer { old in buffer.withUnsafeBuffer { new in ScreenChange.pixels(between: old, and: new) } }
+            }
+            previous = buffer
+            try context?.record(frame: writer.frameCount - 1, at: writer.lastTime.seconds, repeated: isRepeat, changed: changed)
         } catch {
             failure = error.localizedDescription
             ticker?.cancel()

@@ -15,10 +15,11 @@ public struct CopyMenu: Sendable, Equatable {
     public let sections: [Section]
 
     /// `masterFrames` is the frame count of the master. A recording that was not closed
-    /// cleanly has none, and its items carry the bare names ("60×").
-    public init(masterFrames: Int?) {
+    /// cleanly has none, and its items carry the bare names ("60×"). Share copies leave out
+    /// `away`.
+    public init(masterFrames: Int?, away: TimeAway? = nil) {
         func item(_ kind: RecordingLibrary.Copy.Kind, _ name: String) -> Item {
-            let length = masterFrames.map { RecordingLibrary.lengthLabel(seconds: kind.seconds(masterFrames: $0)) }
+            let length = masterFrames.map { RecordingLibrary.lengthLabel(seconds: kind.seconds(masterFrames: $0, away: away)) }
             return Item(title: length.map { "\($0) · \(name)" } ?? name, kind: kind)
         }
         sections = [
