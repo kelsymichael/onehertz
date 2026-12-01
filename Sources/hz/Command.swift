@@ -6,7 +6,9 @@ enum Command {
     static let usage = """
     Usage:
       hz record [--out FOLDER] [--seconds N] [--quality 0-1] [--no-cursor] [--no-context]
+                [--no-titles]
           Record the main display, one full-resolution frame per second, until Ctrl-C.
+          --no-titles leaves the front window's title out of context.jsonl.
           Default folder: ~/Movies/onehertz/<start time>/
       hz export <FOLDER or master.mov> [--fps 60|120] [--out FILE.mov]
           Make a playback copy: every captured frame gets one frame interval. No re-encode,
@@ -67,6 +69,7 @@ enum Command {
                 options.quality = value
             case "--no-cursor": options.showsCursor = false
             case "--no-context": options.recordsContext = false
+            case "--no-titles": options.logsWindowTitles = false
             default: throw UsageError("Unknown option \(argument).")
             }
         }

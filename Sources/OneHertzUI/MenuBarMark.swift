@@ -1,23 +1,95 @@
+import AppKit
 import SwiftUI
 
-/// A square-wave h: one raised beat inside a capture frame, drawn at menu-bar size.
-private struct HertzMark: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height)
+/// What the menu-bar item says: a dot and a few characters on a soft pill. "● Rec" when
+/// ready; a red dot and the time while recording ("● 0:04").
+///
+/// Plain values, so a tool can draw it in any state.
+package struct MenuBarBadge: Equatable, Sendable {
+    package enum Dot: Equatable, Sendable {
+        /// Ready to record: grey.
+        case ready
+        /// Recording or saving: red.
+        case recording
+        /// Starting, before the first frame: a faint red.
+        case starting
+        /// Something needs a look (a recording cut short, a failed update): orange.
+        case attention
+        /// An update is waiting: the accent colour.
+        case update
+    }
+
+    package var dot: Dot
+    package var text: String
+    /// What VoiceOver reads for the item.
+    package var spoken: String
+
+    package init(dot: Dot, text: String, spoken: String) {
+        self.dot = dot
+        self.text = text
+        self.spoken = spoken
+    }
+
+    package static let readyText = "Rec"
+
+    // Measured on macOS 27 (research/2026-12-01/menu-bar-item): the status item keeps only
+    // one Text and one Image of a SwiftUI label. A Circle or a Shape is dropped, a symbol
+    // becomes a template (no red), and Text loses `monospacedDigit()`, so a "1" made the
+    // item 5 pt narrower every few seconds. One non-template image keeps the red dot, a
+    // fixed width, and colours that its drawing handler picks for the menu bar's light or
+    // dark appearance each time the item is drawn.
+    static var font: NSFont { .monospacedSystemFont(ofSize: 12, weight: .medium) }
+    static let height: CGFloat = 18
+    static let dotSize: CGFloat = 7
+    static let gap: CGFloat = 5
+    static let padding: CGFloat = 7
+    /// Room for "0:00", so the item keeps its width from "Rec" to a recording's first nine
+    /// minutes; it grows only at 10:00 and 1:00:00.
+    static let minimumText = "0:00"
+
+    /// The item as a non-template image. Its size depends only on the text.
+    package var image: NSImage {
+        let attributes: [NSAttributedString.Key: Any] = [.font: Self.font]
+        let textWidth = ceil(max(
+            (text as NSString).size(withAttributes: attributes).width,
+            (Self.minimumText as NSString).size(withAttributes: attributes).width))
+        let size = NSSize(width: Self.padding * 2 + Self.dotSize + Self.gap + textWidth, height: Self.height)
+        let text = self.text
+        let dot = self.dot
+        let image = NSImage(size: size, flipped: false) { rect in
+            // Runs again for each appearance, so `labelColor` here is the menu bar's own.
+            NSColor.labelColor.withAlphaComponent(0.1).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).fill()
+            let ink = Self.color(for: dot)
+            ink.setFill()
+            let dotRect = NSRect(
+                x: Self.padding, y: (rect.height - Self.dotSize) / 2, width: Self.dotSize, height: Self.dotSize)
+            NSBezierPath(ovalIn: dotRect).fill()
+            let drawn = NSAttributedString(string: text, attributes: [.font: Self.font, .foregroundColor: NSColor.labelColor])
+            let line = drawn.size()
+            // Centred in its slot, so "Rec" sits in the middle of the room kept for "0:00".
+            let x = dotRect.maxX + Self.gap + ((textWidth - line.width) / 2).rounded()
+            drawn.draw(at: NSPoint(x: x, y: ((rect.height - line.height) / 2).rounded()))
+            return true
         }
-        path.move(to: point(0.08, 0.78))
-        path.addLine(to: point(0.28, 0.78))
-        path.addLine(to: point(0.28, 0.15))
-        path.addLine(to: point(0.28, 0.43))
-        path.addLine(to: point(0.7, 0.43))
-        path.addLine(to: point(0.7, 0.78))
-        path.addLine(to: point(0.92, 0.78))
-        return path
+        // A template image loses the red dot.
+        image.isTemplate = false
+        image.accessibilityDescription = spoken
+        return image
+    }
+
+    static func color(for dot: Dot) -> NSColor {
+        switch dot {
+        case .ready: .labelColor.withAlphaComponent(0.7)
+        case .recording: .systemRed
+        case .starting: .systemRed.withAlphaComponent(0.4)
+        case .attention: .systemOrange
+        case .update: .controlAccentColor
+        }
     }
 }
 
+/// The menu-bar item, read from the model.
 package struct MenuBarMark: View {
     let model: RecorderModel
 
@@ -25,33 +97,27 @@ package struct MenuBarMark: View {
         self.model = model
     }
 
-    private var status: (symbol: String, label: String) {
-        switch model.phase {
-        case .recording: return ("circle.fill", "Recording")
-        case .starting: return ("ellipsis", "Starting")
-        case .stopping: return ("square.fill", "Saving")
-        case .idle: break
-        }
-        if model.updater.isRestarting { return ("arrow.clockwise", "Restarting") }
-        if model.notice != nil || model.updater.hasError { return ("exclamationmark", "Needs attention") }
-        if model.updater.isBuilding { return ("arrow.down", "Building update") }
-        if model.updater.readyApp != nil { return ("arrow.up", "Update ready") }
-        if model.releaseUpdater.availableVersion != nil { return ("arrow.up", "Update available") }
-        if model.hasWorkInFlight { return ("arrow.right", "Making playback copy") }
-        return ("circle", "Ready")
+    package var body: some View {
+        Image(nsImage: badge.image)
     }
 
-    package var body: some View {
-        HStack(spacing: 3) {
-            HertzMark()
-                .stroke(style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
-                .frame(width: 17, height: 17)
-            Image(systemName: status.symbol)
-                .font(.caption2.bold())
-                .frame(width: 9)
+    var badge: MenuBarBadge {
+        func badge(_ dot: MenuBarBadge.Dot, showing text: String = MenuBarBadge.readyText, _ status: String) -> MenuBarBadge {
+            MenuBarBadge(dot: dot, text: text, spoken: "OneHertz, \(status)")
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("OneHertz, \(status.label)")
-        .help("OneHertz — \(status.label)")
+        let clock = Format.clock(model.elapsed)
+        switch model.phase {
+        case .recording: return badge(.recording, showing: clock, "recording, \(clock)")
+        case .starting: return badge(.starting, showing: "0:00", "starting")
+        case .stopping: return badge(.recording, showing: clock, "saving the recording")
+        case .idle: break
+        }
+        if model.updater.isRestarting { return badge(.ready, "restarting") }
+        if model.notice != nil || model.updater.hasError { return badge(.attention, "needs attention") }
+        if model.updater.isBuilding { return badge(.update, "building an update") }
+        if model.updater.readyApp != nil { return badge(.update, "update ready") }
+        if model.releaseUpdater.availableVersion != nil { return badge(.update, "update available") }
+        if model.hasWorkInFlight { return badge(.ready, "making a playback copy") }
+        return badge(.ready, "ready")
     }
 }

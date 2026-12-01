@@ -33,6 +33,9 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
         public var quality = 0.75
         public var showsCursor = true
         public var recordsContext = true
+        /// Logs the front window's title with each frame's context. It stays in the recording's
+        /// folder on this Mac; nothing shared carries it.
+        public var logsWindowTitles = true
 
         public init() {}
     }
@@ -145,7 +148,7 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
                 colour: profile.colourTags.map { "\($0.primaries) / \($0.transfer) / \($0.matrix), full range" }
                     ?? "unverified: as tagged by the capture stream")
             try folder.writeNew(session, to: folder.session)
-            let context = options.recordsContext ? try ContextLog(url: folder.context) : nil
+            let context = options.recordsContext ? try ContextLog(url: folder.context, titles: options.logsWindowTitles) : nil
             queue.sync {
                 self.stream = stream
                 self.writer = writer
@@ -170,6 +173,18 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
             progress.repeatedFrames = repeated
             progress.droppedFrames = dropped
             return progress
+        }
+    }
+
+    /// A small picture of the newest captured frame, or nil before the first frame and after stop.
+    ///
+    /// Only taking the frame happens on the recorder's queue; the conversion runs off it, so
+    /// a slow one never delays a tick. Nothing is kept: each call converts afresh.
+    public func preview(maxWidth: Int = 480) async -> CGImage? {
+        // Off Swift's cooperative threads: waiting for the queue and the conversion both block.
+        await withTaskExecutorPreference(BlockingExecutor.shared) {
+            guard let frame = queue.sync(execute: { latest.frame }) else { return nil }
+            return FramePreview.image(of: frame, maxWidth: maxWidth)
         }
     }
 

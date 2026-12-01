@@ -2,8 +2,9 @@ import AppKit
 import CoreGraphics
 import Foundation
 
-/// What was going on when a frame was captured. Counts and identifiers only: no window
-/// titles, no typed text, no URLs.
+/// What was going on when a frame was captured: counts, identifiers and, unless turned off,
+/// the front window's title. No typed text, no URLs. The log stays in the recording's
+/// folder; anything shared names apps only (`SessionContext.shareableLine`).
 public struct ContextSample: Codable, Sendable, Equatable {
     /// Frame index in the master, from 0.
     public var frame: Int
@@ -25,6 +26,10 @@ public struct ContextSample: Codable, Sendable, Equatable {
     /// About how many pixels of the screen changed since the previous frame (`ScreenChange`):
     /// 0 for a repeated frame. Absent in recordings made before it was measured.
     public var changed: Int? = nil
+    /// Title of the frontmost app's front window, so the maintainer can see later what a
+    /// clip was about. For a browser it is the page's title. Absent when titles are turned
+    /// off, the app has no titled window, or the recording predates titles.
+    public var title: String? = nil
 }
 
 /// Samples context once per frame and appends it to a JSON-lines file.
@@ -35,17 +40,28 @@ public final class ContextLog: @unchecked Sendable {
     private let encoder: JSONEncoder
     private var counters: [CGEventType: UInt32] = [:]
     private let count: (CGEventType) -> UInt32
+    private let titles: Bool
+    private let frontWindowTitle: (pid_t) -> String?
 
     private static let counted: [CGEventType] = [.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel]
 
-    /// Fails if anything already exists at `url`.
-    public convenience init(url: URL) throws {
-        try self.init(url: url) { CGEventSource.counterForEventType(.combinedSessionState, eventType: $0) }
+    /// A title longer than this is cut: enough for a document and its app's suffix.
+    static let titleLimit = 200
+
+    /// Fails if anything already exists at `url`. `titles` logs the front window's title.
+    public convenience init(url: URL, titles: Bool = true) throws {
+        try self.init(url: url, titles: titles,
+                      count: { CGEventSource.counterForEventType(.combinedSessionState, eventType: $0) },
+                      frontWindowTitle: Self.frontWindowTitle(of:))
     }
 
-    /// `count` returns the running total of input events of one type.
-    init(url: URL, count: @escaping (CGEventType) -> UInt32) throws {
+    /// `count` returns the running total of input events of one type; `frontWindowTitle` the
+    /// title of an app's front window, asked only when `titles` is on.
+    init(url: URL, titles: Bool, count: @escaping (CGEventType) -> UInt32,
+         frontWindowTitle: @escaping (pid_t) -> String?) throws {
         self.count = count
+        self.titles = titles
+        self.frontWindowTitle = frontWindowTitle
         let descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_APPEND, 0o644)
         guard descriptor >= 0 else {
             if errno == EEXIST { throw OneHertzError.outputExists(url.path) }
@@ -72,14 +88,15 @@ public final class ContextLog: @unchecked Sendable {
         try handle.write(contentsOf: line)
     }
 
-    func sample(frame: Int, at seconds: Double, repeated: Bool, changed: Int? = nil) -> ContextSample {
+    /// `front` is the frontmost app; tests pass their own process.
+    func sample(frame: Int, at seconds: Double, repeated: Bool, changed: Int? = nil,
+                front: NSRunningApplication? = NSWorkspace.shared.frontmostApplication) -> ContextSample {
         func delta(_ type: CGEventType) -> Int {
             let now = count(type)
             let before = counters[type] ?? now
             counters[type] = now
             return Int(now &- before)
         }
-        let front = NSWorkspace.shared.frontmostApplication
         let anyInput = CGEventType(rawValue: ~0) ?? .null
         return ContextSample(
             frame: frame, t: seconds, wall: Date(), repeated: repeated,
@@ -88,6 +105,30 @@ public final class ContextLog: @unchecked Sendable {
             keys: delta(.keyDown),
             clicks: delta(.leftMouseDown) + delta(.rightMouseDown),
             scrolls: delta(.scrollWheel),
-            changed: changed)
+            changed: changed,
+            title: titles ? front.flatMap { Self.cleaned(frontWindowTitle($0.processIdentifier)) } : nil)
+    }
+
+    /// No surrounding spaces or newlines, at most `titleLimit` characters; nil when empty.
+    static func cleaned(_ title: String?) -> String? {
+        guard let title else { return nil }
+        let line = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(titleLimit))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return line.isEmpty ? nil : line
+    }
+
+    /// The title of `pid`'s frontmost titled window on screen, from the window list, which runs
+    /// front to back. Window names need Screen Recording permission, which a recording has.
+    static func frontWindowTitle(of pid: pid_t) -> String? {
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard let windows = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return nil }
+        for window in windows {
+            guard window[kCGWindowOwnerPID as String] as? pid_t == pid,
+                  window[kCGWindowLayer as String] as? Int == 0,
+                  let name = window[kCGWindowName as String] as? String, !name.isEmpty
+            else { continue }
+            return name
+        }
+        return nil
     }
 }

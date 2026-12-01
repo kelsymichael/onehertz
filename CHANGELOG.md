@@ -6,6 +6,32 @@ the source but not yet in a download are listed under Unreleased.
 
 ## Unreleased
 
+## 0.6.0 (alpha), 2026-12-01
+
+- **A two-pane window.** On the left: the app's state, a picture of what is being
+  recorded with how long it has run and how long its video will play (**5:49 · 6 s
+  video**), a big **Record** / **Stop Capture** button, the display to record, and
+  **Speed** (60×, 120×, 240× or 480×, with how long an hour plays). On the right, every
+  recording as a clip with a picture, how long its video plays, its size, when it started
+  and the app and window you used most, as a grid of pictures or a compact list. Click a
+  clip to play it; point at it for Share and Show in Finder. **Finder** opens the
+  recordings folder.
+- **Preferences**, behind the gear at the top left (⌘,): **Appearance** (Auto, Light or
+  Dark, for OneHertz's own windows), Open at Login, Log window titles, Check for Updates
+  Automatically, and the update status. They moved here from the gear at the bottom.
+- **What you worked on.** New recordings log the title of the window in front each second (for a browser, the
+  page title) beside the app's name, so you can see later what you worked on. The titles
+  stay in the recording's folder on your Mac and a copy you share holds only the picture.
+  **Log window titles** in Preferences turns this off.
+- **The menu-bar window is solid.** On macOS 27 it let whatever was behind it show
+  through, text included, which made it hard to read. It now has the same solid background
+  as the window OneHertz opens at launch, in light and dark mode.
+- **The menu-bar item shows what OneHertz is doing.** It reads **● Rec** when OneHertz is
+  ready. While it records, the dot turns red and the time counts up (**● 0:04**), so you
+  can see how long you've been recording without opening the window. An orange dot means
+  something needs a look, such as a recording that was cut short; a blue one means an
+  update is ready. VoiceOver reads the same.
+
 ## 0.5.0 (alpha), 2026-12-01
 
 - **Share copies leave out time away.** When nobody touches the keyboard or pointer for

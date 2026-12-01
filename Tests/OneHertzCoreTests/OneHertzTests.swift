@@ -603,7 +603,8 @@ func sessionFolderRefusesAFolderThatHoldsARecordingFile(name: String) throws {
 @Test func contextCountsInputSinceThePreviousSample() throws {
     final class Totals: @unchecked Sendable { var values: [CGEventType: UInt32] = [.keyDown: 100, .leftMouseDown: 10, .rightMouseDown: 5, .scrollWheel: UInt32.max - 1] }
     let totals = Totals()
-    let log = try ContextLog(url: try Fixtures.newFolder().appendingPathComponent("context.jsonl")) { totals.values[$0] ?? 0 }
+    let log = try ContextLog(url: try Fixtures.newFolder().appendingPathComponent("context.jsonl"), titles: false,
+                             count: { totals.values[$0] ?? 0 }, frontWindowTitle: { _ in nil })
 
     totals.values[.keyDown] = 142
     totals.values[.leftMouseDown] = 12

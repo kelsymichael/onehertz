@@ -1,0 +1,299 @@
+import AppKit
+import OneHertzCore
+import SwiftUI
+
+/// Where updates stand, as the window shows it. A dev build's `AppUpdater` and a public
+/// build's `ReleaseUpdater` both map to it, so the window draws either the same way.
+package enum UpdateStatus: Equatable, Sendable {
+    /// Nothing known yet: a button to check.
+    case check(enabled: Bool)
+    case upToDate
+    case available(version: String)
+    /// The person chose to install while recording; it installs once they stop.
+    case waitingForRecording
+    /// Dev builds: building the local checkout.
+    case building
+    /// Dev builds: a new build is ready.
+    case readyToRestart
+    case restarting
+    /// Dev builds: the build failed.
+    case failed(message: String)
+
+    package var title: String {
+        switch self {
+        case .check: "Check for Updates"
+        case .upToDate: "Up to date"
+        case .available(let version): "Update to \(version)"
+        case .waitingForRecording: "Updates after recording"
+        case .building: "Building update…"
+        case .readyToRestart: "Restart to Update"
+        case .restarting: "Restarting…"
+        case .failed: "Update failed"
+        }
+    }
+
+    /// True when the person has something to do or watch: the capture pane shows it then.
+    /// "Up to date" and "Check for Updates" live in Preferences.
+    package var isWorthShowing: Bool {
+        switch self {
+        case .check, .upToDate: false
+        default: true
+        }
+    }
+}
+
+/// The update status and the text its tooltip adds.
+package struct UpdateState: Equatable, Sendable {
+    package var status: UpdateStatus
+    package var help: String?
+    /// Dev builds that have a build log to show.
+    package var hasLog: Bool
+
+    package init(status: UpdateStatus, help: String? = nil, hasLog: Bool = false) {
+        self.status = status
+        self.help = help
+        self.hasLog = hasLog
+    }
+
+    /// The update status as a person reads it.
+    package var labels: [String] {
+        var line = "update status: \(status.title)"
+        if let help, !help.isEmpty { line += "; help: \(help)" }
+        var lines = [line]
+        if case .failed(let message) = status {
+            lines.append("  menu: \(message) / \(hasLog ? "Show Build Log / " : "")Try Again")
+        }
+        return lines
+    }
+}
+
+/// Light, dark, or whatever macOS uses. Only this app's windows follow it.
+package enum AppearanceChoice: String, CaseIterable, Sendable {
+    case system, light, dark
+
+    package var title: String {
+        switch self {
+        case .system: "Auto"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+
+    /// What `NSApp.appearance` is set to: nil follows the system.
+    package var appearance: NSAppearance? {
+        switch self {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
+/// Clips as cards with pictures, or as a compact list.
+package enum ClipLayout: String, CaseIterable, Sendable {
+    case grid, list
+}
+
+/// The settings the window shows, as plain values.
+package struct MenuSettings: Equatable, Sendable {
+    package enum LoginItem: Equatable, Sendable {
+        /// Not running from an app bundle (`swift run`, the snapshot tool): no such setting.
+        case unavailable
+        case off, on
+        /// Registered, but macOS waits for the person to allow it in System Settings.
+        case needsApproval
+    }
+
+    /// The speed of the share copy the play button makes.
+    package var playSpeed: ShareExporter.Speed
+    package var loginItem: LoginItem
+    /// Nil in a build without public updates (dev builds rebuild their checkout instead).
+    package var checksAutomatically: Bool?
+    package var appearance: AppearanceChoice
+    /// Whether new recordings log the front window's title with each frame.
+    package var logsWindowTitles: Bool
+    package var layout: ClipLayout
+
+    package init(
+        playSpeed: ShareExporter.Speed = .x60, loginItem: LoginItem = .off, checksAutomatically: Bool? = nil,
+        appearance: AppearanceChoice = .system, logsWindowTitles: Bool = true, layout: ClipLayout = .grid
+    ) {
+        self.playSpeed = playSpeed
+        self.loginItem = loginItem
+        self.checksAutomatically = checksAutomatically
+        self.appearance = appearance
+        self.logsWindowTitles = logsWindowTitles
+        self.layout = layout
+    }
+
+    package static let speedTitle = "Speed"
+    package static let appearanceTitle = "Appearance"
+    package static let loginTitle = "Open at Login"
+    package static let loginApprovalTitle = "Open at Login (allow in System Settings)"
+    package static let automaticTitle = "Check for Updates Automatically"
+    package static let titlesTitle = "Log window titles"
+    package static let titlesNote = "Each clip shows the app and window you used most. Titles stay in the recording's folder on this Mac; shared copies never include them, and anything shown to others uses app names only."
+
+    /// "60×, an hour plays in 1 min".
+    package static func title(for speed: ShareExporter.Speed) -> String {
+        "\(speed.rawValue)×, an hour plays in \(hourPlays(at: speed))"
+    }
+
+    /// How long an hour of recording plays at a speed: "1 min".
+    package static func hourPlays(at speed: ShareExporter.Speed) -> String {
+        let hour = RecordingLibrary.Copy.Kind.share(speed: speed, height: RecordingLibrary.Copy.Kind.standardHeight).seconds(masterFrames: 3600)
+        return RecordingLibrary.lengthLabel(seconds: hour)
+    }
+
+    /// The Preferences pane as a person reads it.
+    package var labels: [String] {
+        var lines = ["\(Self.appearanceTitle): " + AppearanceChoice.allCases.map { $0 == appearance ? "[\($0.title)]" : $0.title }.joined(separator: " ")]
+        switch loginItem {
+        case .unavailable: break
+        case .off: lines.append("[ ] \(Self.loginTitle)")
+        case .on: lines.append("[x] \(Self.loginTitle)")
+        case .needsApproval: lines.append("[x] \(Self.loginApprovalTitle)")
+        }
+        lines.append("[\(logsWindowTitles ? "x" : " ")] \(Self.titlesTitle)")
+        lines.append("  note: \(Self.titlesNote)")
+        if let checksAutomatically {
+            lines.append("[\(checksAutomatically ? "x" : " ")] \(Self.automaticTitle)")
+        }
+        return lines
+    }
+}
+
+/// The left pane's other face, behind the gear: appearance, login, window titles, updates.
+struct PreferencesPane: View {
+    let update: UpdateState?
+    let settings: MenuSettings
+    let actions: MenuActions
+    let done: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Preferences").font(.headline)
+                Spacer()
+                Button("Done") { done() }
+                    .buttonStyle(.borderless)
+                    .keyboardShortcut(.cancelAction)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text(MenuSettings.appearanceTitle).font(.subheadline).foregroundStyle(.secondary)
+                Picker(MenuSettings.appearanceTitle, selection: Binding(
+                    get: { settings.appearance }, set: { actions.setAppearance($0) })
+                ) {
+                    ForEach(AppearanceChoice.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                if settings.loginItem != .unavailable {
+                    Toggle(
+                        settings.loginItem == .needsApproval ? MenuSettings.loginApprovalTitle : MenuSettings.loginTitle,
+                        isOn: Binding(get: { settings.loginItem != .off }, set: { actions.setOpensAtLogin($0) }))
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Toggle(MenuSettings.titlesTitle, isOn: Binding(
+                        get: { settings.logsWindowTitles }, set: { actions.setLogsWindowTitles($0) }))
+                    Text(MenuSettings.titlesNote)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 20)
+                }
+                if let checksAutomatically = settings.checksAutomatically {
+                    Toggle(MenuSettings.automaticTitle, isOn: Binding(
+                        get: { checksAutomatically }, set: { actions.setChecksAutomatically($0) }))
+                        .help("Once a day, ask GitHub whether a newer OneHertz is out.")
+                }
+            }
+            .toggleStyle(.checkbox)
+            .font(.callout)
+            Spacer(minLength: 0)
+            if let update {
+                UpdateStatusView(update: update, actions: actions.update)
+                    .font(.callout)
+                    .buttonStyle(.borderless)
+            }
+            Divider()
+            HStack {
+                Text("OneHertz \(OneHertz.version)")
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Quit OneHertz") { actions.quit() }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.red)
+                    .keyboardShortcut("q")
+            }
+            .font(.callout)
+        }
+    }
+
+    static func labels(update: UpdateState?, settings: MenuSettings) -> [String] {
+        var lines = ["title: Preferences; button: Done"] + settings.labels
+        if let update { lines += update.labels }
+        lines += ["text: OneHertz \(OneHertz.version)", "button: Quit OneHertz (⌘Q)"]
+        return lines
+    }
+}
+
+struct UpdateStatusView: View {
+    let update: UpdateState
+    let actions: UpdateActions
+
+    var body: some View {
+        switch update.status {
+        case .check(let enabled):
+            Button(update.status.title) { actions.check() }
+                .disabled(!enabled)
+                .help(update.help ?? "Look for a newer OneHertz")
+        case .upToDate:
+            Button {
+                actions.check()
+            } label: {
+                Label {
+                    Text(update.status.title)
+                } icon: {
+                    Image(systemName: "checkmark").foregroundStyle(.green)
+                }
+            }
+            .help(update.help ?? "Check again")
+        case .available:
+            Button {
+                actions.check()
+            } label: {
+                Label(update.status.title, systemImage: "arrow.up.circle.fill")
+            }
+            .foregroundStyle(.tint)
+        case .readyToRestart:
+            Button(update.status.title) { actions.restart() }
+                .foregroundStyle(.tint)
+                .help(update.help ?? "")
+        case .waitingForRecording:
+            Label(update.status.title, systemImage: "clock")
+                .help("The update installs when you stop recording.")
+        case .building, .restarting:
+            HStack(spacing: 5) {
+                ProgressView().controlSize(.mini)
+                Text(update.status.title)
+            }
+        case .failed(let message):
+            Menu {
+                Text(message)
+                if update.hasLog, let showLog = actions.showLog {
+                    Button("Show Build Log") { showLog() }
+                }
+                Button("Try Again") { actions.check() }
+            } label: {
+                Label(update.status.title, systemImage: "exclamationmark.triangle.fill")
+            }
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .foregroundStyle(.orange)
+        }
+    }
+}

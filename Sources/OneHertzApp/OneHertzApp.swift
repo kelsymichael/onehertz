@@ -29,6 +29,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApplication.shared.setActivationPolicy(.accessory)
         RecorderModel.shared.onAttention = { [weak self] in self?.showWindow() }
         RecorderModel.shared.startReleaseUpdates()
+        // Light or dark as chosen in Preferences, for the window and the menu-bar panel.
+        RecorderModel.shared.applyAppearance()
         // `kill`, `killall` or a logout quit the app the normal way, so the movie is closed.
         signals = [SIGTERM, SIGINT, SIGHUP].map { number in
             signal(number, SIG_IGN)

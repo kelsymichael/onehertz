@@ -32,7 +32,7 @@ package final class RecorderModel {
     private(set) var bytes = 0
     private(set) var elapsed: TimeInterval = 0
     private(set) var notice: Notice?
-    private(set) var recordings: [Recording] = []
+    package private(set) var recordings: [Recording] = []
     /// The displays that can be recorded, the main display (the one with the menu bar) first.
     private(set) var displays: [DisplayChoice] = []
     /// The display the person chose, kept between launches. Nil, or one that is not
@@ -43,6 +43,25 @@ package final class RecorderModel {
         didSet { defaults.set(playSpeed.rawValue, forKey: Keys.playSpeed) }
     }
     private(set) var loginItem = MenuSettings.LoginItem.unavailable
+    /// Light, dark, or the system's, for this app's windows. Kept between launches.
+    var appearance = AppearanceChoice.system {
+        didSet {
+            defaults.set(appearance.rawValue, forKey: Keys.appearance)
+            applyAppearance()
+        }
+    }
+    /// Whether new recordings log the front window's title with each frame. On unless the
+    /// person turns it off; the titles stay in the recording's folder.
+    var logsWindowTitles = true {
+        didSet { defaults.set(logsWindowTitles, forKey: Keys.logsWindowTitles) }
+    }
+    /// Clips as a grid of pictures or a list. Kept between launches.
+    var clipLayout = ClipLayout.grid {
+        didSet { defaults.set(clipLayout.rawValue, forKey: Keys.clipLayout) }
+    }
+    /// A small picture of the newest captured frame while recording, a couple of seconds old
+    /// at most. Nil at rest: the preview never keeps capture running.
+    private(set) var livePreview: CGImage?
     /// Dev builds: rebuilds the local checkout.
     let updater = AppUpdater()
     /// Public builds: Sparkle updates from the release feed.
@@ -70,6 +89,20 @@ package final class RecorderModel {
     /// The time away found in each closed recording, by its id. A closed master never changes.
     private var measuredAway: [String: TimeAway] = [:]
     private var isMeasuringAway = false
+    /// Closed recordings' pictures and context lines, by id, read when a clip comes into view.
+    /// A closed master and its log never change. Kept in memory only, nothing is written,
+    /// and at most `cachedPictures` pictures, the least recently shown dropped first.
+    private var pictures: [String: CGImage] = [:]
+    @ObservationIgnored private var pictureUse: [String] = []
+    private var contextLines: [String: String] = [:]
+    /// Recordings whose context was read, even when it named nothing.
+    @ObservationIgnored private var contextRead: Set<String> = []
+    /// Clips that came into view and wait for their details, and those being read.
+    @ObservationIgnored private var wanted: [String] = []
+    @ObservationIgnored private var reading: Set<String> = []
+    /// Failed reads by id: a recording gets three tries a launch.
+    @ObservationIgnored private var failures: [String: Int] = [:]
+    private var previewTick = 0
 
     private struct ExportKey: Hashable {
         let recording: String
@@ -84,6 +117,9 @@ package final class RecorderModel {
     private enum Keys {
         static let playSpeed = "playSpeed"
         static let displayID = "displayID"
+        static let appearance = "appearance"
+        static let logsWindowTitles = "logsWindowTitles"
+        static let clipLayout = "clipLayout"
     }
 
     package init(root: URL = RecordingLibrary.standardRoot, defaults: UserDefaults = .standard) {
@@ -91,6 +127,9 @@ package final class RecorderModel {
         self.defaults = defaults
         if let speed = ShareExporter.Speed(rawValue: defaults.integer(forKey: Keys.playSpeed)) { playSpeed = speed }
         if let id = defaults.object(forKey: Keys.displayID) as? NSNumber { chosenDisplayID = id.uint32Value }
+        if let raw = defaults.string(forKey: Keys.appearance), let choice = AppearanceChoice(rawValue: raw) { appearance = choice }
+        if defaults.object(forKey: Keys.logsWindowTitles) != nil { logsWindowTitles = defaults.bool(forKey: Keys.logsWindowTitles) }
+        if let raw = defaults.string(forKey: Keys.clipLayout), let layout = ClipLayout(rawValue: raw) { clipLayout = layout }
         updater.finishWork = { [weak self] in await self?.finishBeforeQuit() }
         releaseUpdater.isRecording = { [weak self] in self?.isRecording ?? false }
         screenObserver = NotificationCenter.default.addObserver(
@@ -147,6 +186,7 @@ package final class RecorderModel {
         let folder = SessionFolder.standard(startingAt: Date(), in: root)
         var options = ScreenRecorder.Options()
         options.displayID = recordedDisplay?.id
+        options.logsWindowTitles = logsWindowTitles
         let recorder = ScreenRecorder(folder: folder, options: options)
         do {
             session = try await recorder.start { [weak self] reason in
@@ -200,6 +240,7 @@ package final class RecorderModel {
         recorder = nil
         folder = nil
         session = nil
+        livePreview = nil
         phase = .idle
         transition = nil
         refresh()
@@ -215,7 +256,19 @@ package final class RecorderModel {
         progress = recorder.progress()
         elapsed = Date().timeIntervalSince(started)
         bytes = (try? FileManager.default.attributesOfItem(atPath: folder.master.path)[.size] as? Int) ?? bytes
+        previewTick += 1
+        if previewTick % 2 == 1 {
+            Task {
+                let picture = await recorder.preview(maxWidth: Self.previewWidth)
+                // A stop may have landed while the picture was being made.
+                if phase == .recording { livePreview = picture }
+            }
+        }
     }
+
+    /// Pixels across for the live preview and clip pictures: twice the card's width.
+    static let previewWidth = 480
+    static let pictureSize = 400
 
     /// Closes the movie and finishes any playback copy before the app quits.
     package func finishBeforeQuit() async {
@@ -240,6 +293,100 @@ package final class RecorderModel {
         displays = Self.connectedDisplays()
         loginItem = Self.currentLoginItem()
         measureAway()
+        let listed = Set(recordings.map(\.id))
+        for id in pictures.keys where !listed.contains(id) { pictures[id] = nil }
+        pictureUse.removeAll { !listed.contains($0) }
+        contextLines = contextLines.filter { listed.contains($0.key) }
+        contextRead.formIntersection(listed)
+        wanted.removeAll { !listed.contains($0) }
+        readDetails()
+    }
+
+    /// Light, dark or the system's, for every window of this app, the menu-bar panel included.
+    package func applyAppearance() {
+        NSApplication.shared.appearance = appearance.appearance
+    }
+
+    /// The picture and context line a clip shows. This app's own recording in progress shows
+    /// the live preview; another one in progress (`hz record`) shows nothing yet.
+    package func details(for recording: Recording) -> ClipDetails {
+        if recording.isInProgress {
+            return ClipDetails(picture: recording.folder == folder ? livePreview : nil, context: nil)
+        }
+        if pictures[recording.id] != nil {
+            pictureUse.removeAll { $0 == recording.id }
+            pictureUse.append(recording.id)
+        }
+        return ClipDetails(picture: pictures[recording.id], context: contextLines[recording.id])
+    }
+
+    /// A clip came into view: read its picture and context if they are not in memory.
+    package func want(_ recording: Recording) {
+        let id = recording.id
+        guard !recording.isInProgress, pictures[id] == nil || !contextRead.contains(id),
+              !wanted.contains(id), !reading.contains(id), failures[id, default: 0] < Self.tries
+        else { return }
+        wanted.append(id)
+        readDetails()
+    }
+
+    static let tries = 3
+    /// About 360 KB each at 400 px: some 35 MB at most.
+    static let cachedPictures = 96
+
+    /// Reads wanted clips' pictures and context, two at a time, off the main actor, each
+    /// after its time away is known: the picture comes from a stretch with someone there,
+    /// and the context leaves the time away out.
+    private func readDetails() {
+        while reading.count < 2,
+              let index = wanted.firstIndex(where: { id in
+                  recordings.first { $0.id == id }.map { $0.summary == nil || measuredAway[id] != nil } ?? false
+              }) {
+            let id = wanted[index]
+            wanted.removeSubrange(index...index)
+            guard let recording = recordings.first(where: { $0.id == id }) else { continue }
+            reading.insert(id)
+            let away = measuredAway[id]
+            let needsPicture = pictures[id] == nil
+            let needsContext = !contextRead.contains(id)
+            Task {
+                let (picture, context) = await Self.readDetails(of: recording, away: away, picture: needsPicture, context: needsContext)
+                reading.subtract([id])
+                if let picture { keep(picture, for: id) }
+                if case .some(let line) = context {
+                    contextRead.insert(id)
+                    contextLines[id] = line
+                }
+                if (needsPicture && picture == nil) || (needsContext && context == nil) {
+                    failures[id, default: 0] += 1
+                }
+                readDetails()
+            }
+        }
+    }
+
+    /// The picture and the context line, each nil when it could not be read. The context is
+    /// `.some(nil)` when the log was read but named nothing.
+    nonisolated private static func readDetails(
+        of recording: Recording, away: TimeAway?, picture: Bool, context: Bool
+    ) async -> (CGImage?, String??) {
+        let second = Thumbnail.representativeSecond(frames: recording.summary?.frames ?? 0, away: away)
+        let image = picture
+            ? try? await Thumbnail.image(master: recording.folder.master, at: second, maxPixelSize: pictureSize)
+            : nil
+        let line: String?? = context
+            ? (try? SessionContext.read(folder: recording.folder, away: away)).map { $0?.line }
+            : nil
+        return (image, line)
+    }
+
+    private func keep(_ picture: CGImage, for id: String) {
+        pictures[id] = picture
+        pictureUse.removeAll { $0 == id }
+        pictureUse.append(id)
+        while pictureUse.count > Self.cachedPictures {
+            pictures[pictureUse.removeFirst()] = nil
+        }
     }
 
     private func withAway(_ recording: Recording) -> Recording {
@@ -262,6 +409,7 @@ package final class RecorderModel {
             isMeasuringAway = false
             recordings = recordings.map(withAway)
             measureAway()
+            readDetails()
         }
     }
 
@@ -373,7 +521,8 @@ package final class RecorderModel {
     var settings: MenuSettings {
         MenuSettings(
             playSpeed: playSpeed, loginItem: loginItem,
-            checksAutomatically: releaseUpdater.isAvailable ? releaseUpdater.checksAutomatically : nil)
+            checksAutomatically: releaseUpdater.isAvailable ? releaseUpdater.checksAutomatically : nil,
+            appearance: appearance, logsWindowTitles: logsWindowTitles, layout: clipLayout)
     }
 
     /// Opens OneHertz when the person logs in, through macOS's login items. macOS may ask

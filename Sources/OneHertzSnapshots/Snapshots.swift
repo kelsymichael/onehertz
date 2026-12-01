@@ -24,6 +24,10 @@ enum Snapshots {
         let view: AnyView
         /// What a person would read in this scene.
         let labels: [String]
+        /// Waits until the scene has what it shows, such as pictures read in the background.
+        var ready: (@MainActor () async -> Void)? = nil
+        /// The labels once `ready` has run, for a scene whose text changes as it loads.
+        var readyLabels: (@MainActor () -> [String])? = nil
     }
 
     static func main() {
@@ -66,7 +70,8 @@ enum Snapshots {
 
         var labels = ""
         for scene in scenes {
-            labels += "== \(scene.name)\n" + scene.labels.joined(separator: "\n") + "\n\n"
+            await scene.ready?()
+            labels += "== \(scene.name)\n" + (scene.readyLabels?() ?? scene.labels).joined(separator: "\n") + "\n\n"
             for (appearanceName, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
                 let stem = "\(scene.name)-\(appearanceName)"
                 let rep = try await render(scene.view, appearance: appearance)
@@ -89,78 +94,92 @@ enum Snapshots {
     static func makeScenes(library: URL) -> [Scene] {
         var scenes: [Scene] = []
 
-        // The real window on the scratch library, as the model builds it.
-        let menu = MenuView(model: RecorderModel(root: library, defaults: scratchDefaults()))
-        scenes.append(Scene(name: "menu-idle", view: AnyView(menu), labels: menu.panel.labels))
+        // The real window on the scratch library, as the model builds it: pictures and
+        // context come from the two synthetic recordings once they are read.
+        let model = RecorderModel(root: library, defaults: scratchDefaults())
+        let menu = MenuView(model: model)
+        scenes.append(Scene(name: "menu-idle", view: AnyView(menu), labels: [], ready: {
+            // A clip's picture and context are read in the background once it is in view;
+            // offscreen, ask for them directly.
+            for recording in model.recordings { model.want(recording) }
+            for _ in 0..<100 {
+                if let closed = model.recordings.first(where: { $0.summary != nil }),
+                   model.details(for: closed).picture != nil, model.details(for: closed).context != nil { break }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }, readyLabels: { menu.panel.labels }))
 
-        // The panel with made-up recordings: a list long enough to scroll, one row under
-        // the pointer, two displays to choose from.
+        // The panel with made-up recordings: enough clips to scroll, one under the pointer,
+        // two displays to choose from, pictures and context for each.
         let list = madeUpRecordings()
         let displays = [DisplayChoice(id: 1, name: "Built-in Display"), DisplayChoice(id: 2, name: "Studio Display")]
-        let ready = StatusCard.Content(
-            tone: .ready, title: "Ready to Capture", detail: "\(StatusCard.Content.rate) · \(displays[0].name)",
-            isRecording: false, canToggle: true, displays: displays, display: displays[0])
+        let ready = CaptureState(phase: .ready, displays: displays, display: displays[0])
+        let details = madeUpDetails(for: list)
         let releaseSettings = MenuSettings(playSpeed: .x60, loginItem: .on, checksAutomatically: true)
-        scenes.append(panelScene("menu-list", MenuPanel(
-            status: ready, recordings: list, update: UpdateState(status: .upToDate),
-            settings: releaseSettings, hovered: list[2].id)))
+        scenes.append(panelScene("panel-grid", MenuPanel(
+            capture: ready, recordings: list, details: details, update: UpdateState(status: .upToDate),
+            settings: releaseSettings, hovered: list[1].id)))
+        scenes.append(panelScene("panel-list", MenuPanel(
+            capture: ready, recordings: list, details: details, update: UpdateState(status: .upToDate),
+            settings: MenuSettings(playSpeed: .x60, loginItem: .on, checksAutomatically: true, layout: .list),
+            hovered: list[2].id)))
 
         // Recording, with a copy of another recording being made and an update waiting.
         let live = Recording(
             folder: SessionFolder(url: URL(fileURLWithPath: "/made-up/2026-01-10_08-00-00")),
             summary: nil, bytes: 9_400_000, isInProgress: true, playable: [],
             created: madeUp(day: 10, hour: 8, minute: 0))
-        let recording = StatusCard.Content(
-            tone: .recording, title: "Recording", detail: "12:34 · 754 frames · 9.4 MB",
-            isRecording: true, canToggle: true, displays: displays, display: displays[0])
+        let recording = CaptureState(
+            phase: .recording, elapsed: 349, frames: 349, bytes: 9_400_000, displays: displays, display: displays[0])
         let making = list[1].id
-        scenes.append(panelScene("menu-recording", MenuPanel(
-            status: recording, recordings: [live] + list.prefix(4), primary: .share(speed: .x120, height: 1080),
+        let preview = madeUpPicture(seed: 7)
+        let withLive: (Recording) -> ClipDetails = { $0.isInProgress ? ClipDetails(picture: preview) : details($0) }
+        scenes.append(panelScene("panel-recording", MenuPanel(
+            capture: recording, preview: preview, recordings: [live] + list.prefix(5), details: withLive,
+            primary: .share(speed: .x120, height: 1080),
             exporting: { $0.id == making ? (kind: .share(speed: .x120, height: 1080), fraction: 0.4) : nil },
-            update: UpdateState(status: .available(version: "0.4.0")),
+            update: UpdateState(status: .available(version: "0.6.0")),
             settings: MenuSettings(playSpeed: .x120, loginItem: .off, checksAutomatically: false))))
+        scenes.append(panelScene("panel-recording-list", MenuPanel(
+            capture: recording, preview: preview, recordings: [live] + list.prefix(5), details: withLive,
+            primary: .share(speed: .x120, height: 1080),
+            exporting: { $0.id == making ? (kind: .share(speed: .x120, height: 1080), fraction: 0.4) : nil },
+            update: UpdateState(status: .available(version: "0.6.0")),
+            settings: MenuSettings(playSpeed: .x120, loginItem: .off, checksAutomatically: false, layout: .list))))
+
+        // Preferences, behind the gear.
+        scenes.append(panelScene("panel-preferences", MenuPanel(
+            capture: ready, recordings: list, details: details, update: UpdateState(status: .upToDate),
+            settings: releaseSettings, showsPreferences: true)))
 
         // A first launch: nothing recorded, permission missing, one display, a dev build.
-        let first = StatusCard.Content(
-            tone: .ready, title: "Ready to Capture", detail: "\(StatusCard.Content.rate) · \(displays[0].name)",
-            isRecording: false, canToggle: true, displays: [displays[0]], display: displays[0])
-        scenes.append(panelScene("menu-empty", MenuPanel(
-            status: first,
+        let first = CaptureState(phase: .ready, displays: [displays[0]], display: displays[0])
+        scenes.append(panelScene("panel-empty", MenuPanel(
+            capture: first,
             notice: RecorderModel.Notice(
                 text: "OneHertz needs permission to record the screen. Allow OneHertz in System Settings › Privacy & Security, then quit OneHertz and open it again.",
                 needsPermission: true),
             recordings: [], update: UpdateState(status: .check(enabled: true)),
             settings: MenuSettings(playSpeed: .x60, loginItem: .unavailable, checksAutomatically: nil))))
 
-        // Single rows, made-up values with realistic numbers.
-        let clean = list[2]
-        let share = RecordingLibrary.Copy.Kind.standard
-        let rows: [(String, Recording, Double?, Bool)] = [
-            ("row-ready", clean, nil, false),
-            ("row-hover", clean, nil, true),
-            ("row-making-40", clean, 0.4, false),
-            ("row-recording", live, nil, true),
-            ("row-not-closed", list[7], nil, true),
+        // The menu-bar item in each state, as the status item shows it.
+        let badges = [
+            MenuBarBadge(dot: .ready, text: MenuBarBadge.readyText, spoken: "OneHertz, ready"),
+            MenuBarBadge(dot: .starting, text: "0:00", spoken: "OneHertz, starting"),
+            MenuBarBadge(dot: .recording, text: "0:04", spoken: "OneHertz, recording, 0:04"),
+            MenuBarBadge(dot: .recording, text: "12:34", spoken: "OneHertz, recording, 12:34"),
+            MenuBarBadge(dot: .recording, text: "1:02:03", spoken: "OneHertz, recording, 1:02:03"),
+            MenuBarBadge(dot: .attention, text: MenuBarBadge.readyText, spoken: "OneHertz, needs attention"),
+            MenuBarBadge(dot: .update, text: MenuBarBadge.readyText, spoken: "OneHertz, update ready"),
         ]
-        for (name, recording, fraction, hovering) in rows {
-            let made = RecordingRow(
-                recording: recording, export: fraction.map { (kind: share, fraction: $0) }, hovering: hovering,
-                play: { _ in }, reveal: {})
-            let framed = made.padding(8).frame(width: width)
-            scenes.append(Scene(name: name, view: AnyView(framed), labels: RecordingRow.labels(for: made)))
+        let strip = VStack(alignment: .leading, spacing: 8) {
+            ForEach(badges.indices, id: \.self) { Image(nsImage: badges[$0].image) }
         }
-
-        // The footer in each update state the scenes above do not show.
-        let footers: [(String, UpdateState, MenuSettings)] = [
-            ("footer-waiting", UpdateState(status: .waitingForRecording), releaseSettings),
-            ("footer-building", UpdateState(status: .building), MenuSettings()),
-            ("footer-ready", UpdateState(status: .readyToRestart, help: "Update ready."), MenuSettings()),
-            ("footer-failed", UpdateState(status: .failed(message: "The update could not be built."), hasLog: true), MenuSettings()),
-        ]
-        for (name, update, settings) in footers {
-            let footer = MenuFooter(update: update, settings: settings).padding(.horizontal, 16).frame(width: width, height: 40)
-            scenes.append(Scene(name: name, view: AnyView(footer), labels: update.labels))
-        }
+        .padding(12)
+        .frame(width: width, alignment: .leading)
+        scenes.append(Scene(
+            name: "menu-bar-item", view: AnyView(strip),
+            labels: badges.map { "item: \($0.text); VoiceOver: \($0.spoken)" }))
         return scenes
     }
 
@@ -195,6 +214,56 @@ enum Snapshots {
                 bytes: spec.bytes, isInProgress: false,
                 playable: spec.frames == 2201 ? [.standard] : [], created: created)
         }
+    }
+
+    /// A picture and a context line for each made-up recording, the one that was not closed
+    /// cleanly without either.
+    static func madeUpDetails(for recordings: [Recording]) -> (Recording) -> ClipDetails {
+        let contexts = [
+            "Xcode · RecorderModel.swift", "Figma · Menubar UI", "Safari · Release notes", "Blender · Viewport",
+            "Terminal · swift test", "Linear · Roadmap", "Notes · Ideas", nil, "Keynote · Review",
+        ]
+        var table: [Recording.ID: ClipDetails] = [:]
+        for (index, recording) in recordings.enumerated() {
+            let context = contexts[index % contexts.count]
+            table[recording.id] = ClipDetails(picture: context == nil ? nil : madeUpPicture(seed: index), context: context)
+        }
+        return { table[$0.id] ?? ClipDetails() }
+    }
+
+    /// A made-up screen: a wallpaper gradient with a couple of windows on it.
+    static func madeUpPicture(seed: Int) -> CGImage {
+        let (width, height) = (400, 225)
+        let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let hues: [(CGFloat, CGFloat, CGFloat)] = [
+            (0.16, 0.27, 0.55), (0.42, 0.2, 0.52), (0.1, 0.42, 0.38), (0.55, 0.3, 0.12), (0.12, 0.3, 0.5),
+            (0.2, 0.2, 0.24), (0.5, 0.15, 0.3), (0.3, 0.22, 0.55),
+        ]
+        let (r, g, b) = hues[seed % hues.count]
+        let colours = [CGColor(srgbRed: r, green: g, blue: b, alpha: 1), CGColor(srgbRed: r * 0.3, green: g * 0.3, blue: b * 0.4, alpha: 1)]
+        let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: colours as CFArray, locations: [0, 1])!
+        context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: width, y: height), options: [])
+        // A menu bar, a big window and a small one.
+        context.setFillColor(CGColor(gray: 0, alpha: 0.35))
+        context.fill(CGRect(x: 0, y: height - 8, width: width, height: 8))
+        let big = CGRect(x: 26 + seed % 3 * 10, y: 22, width: 250, height: 168)
+        context.setFillColor(CGColor(gray: 0.12, alpha: 0.92))
+        context.addPath(CGPath(roundedRect: big, cornerWidth: 8, cornerHeight: 8, transform: nil))
+        context.fillPath()
+        context.setFillColor(CGColor(gray: 1, alpha: 0.12))
+        context.fill(CGRect(x: big.minX + 10, y: big.minY + 10, width: 46, height: big.height - 34))
+        for line in 0..<6 {
+            let alpha = line % 3 == 0 ? 0.55 : 0.25
+            context.setFillColor(CGColor(srgbRed: 0.4 + CGFloat(line) * 0.08, green: 0.7, blue: 0.95, alpha: alpha))
+            context.fill(CGRect(x: big.minX + 68, y: big.maxY - 40 - CGFloat(line) * 18, width: CGFloat(60 + (seed * 13 + line * 29) % 110), height: 6))
+        }
+        let small = CGRect(x: 292, y: 70 + seed % 4 * 12, width: 88, height: 96)
+        context.setFillColor(CGColor(gray: 0.95, alpha: 0.9))
+        context.addPath(CGPath(roundedRect: small, cornerWidth: 6, cornerHeight: 6, transform: nil))
+        context.fillPath()
+        return context.makeImage()!
     }
 
     static func madeUp(day: Int, hour: Int, minute: Int) -> Date {
@@ -265,6 +334,13 @@ enum Snapshots {
             let size = (try FileManager.default.attributesOfItem(atPath: folder.master.path)[.size] as? Int) ?? 0
             if spec.closed {
                 try folder.writeNew(summary(frames: written, seconds: Double(written), bytes: size), to: folder.summary)
+                // A made-up context log: an editor in front, then a browser.
+                let lines = (0..<written).map { second in
+                    second < 4
+                        ? #"{"app":"com.example.editor","appName":"Editor","idle":1,"title":"Notes.txt"}"#
+                        : #"{"app":"com.example.browser","appName":"Browser","idle":1,"title":"Docs"}"#
+                }
+                try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: folder.context, options: .withoutOverwriting)
             }
             try FileManager.default.setAttributes(
                 [.creationDate: started, .modificationDate: started.addingTimeInterval(Double(spec.frames))],

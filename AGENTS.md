@@ -101,7 +101,16 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
 - Context: `context.jsonl`, one line per frame with the frontmost app, idle seconds, input
   counts and `changed`, about how many pixels changed since the previous frame
   (`ScreenChange`: the luma plane at every fourth pixel across and down, a change over
-  24/255; 0 for a repeat). No window titles, typed text or URLs.
+  24/255; 0 for a repeat), and `title`, the front window's title (the frontmost app's
+  first named layer-0 window in the on-screen list, trimmed, at most 200 characters; for a
+  browser, the page title). No typed text or URLs. Titles are logged by default so the
+  maintainer can see later what a clip was about; they stay in the recording's folder on
+  this Mac and never go into anything shared (a share copy is only the picture; a summary
+  for others names apps only). `ScreenRecorder.Options.logsWindowTitles` turns them off
+  ("Log window titles" in Preferences). `SessionContext` sums a log per app and per window,
+  leaving out the lock screen, OneHertz itself and idle of two minutes or more: `line`
+  ("Figma · Menubar UI") for this Mac's own list, `shareableLine` (app names only) for
+  anything shown to others. Measurements: `research/2026-12-01/window-titles`.
 - Time away: `TimeAway` finds what share copies leave out: two minutes or more with no
   input and nothing happening on screen, plus every frame with `com.apple.loginwindow` in
   front (locked). A change counts as something happening only with another within 20
@@ -130,29 +139,57 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   encoder on the Mac. Faststart (`shouldOptimizeForNetworkUse`) stays off: it leaves a
   staging file as large as the movie beside every output. Measurements:
   `research/2026-11-30/share-export`.
+- Pictures: a recording's card shows `Thumbnail.image`, one frame of the master decoded by
+  `AVAssetImageGenerator`, 640 px on its longer side unless asked otherwise, 8-bit Display
+  P3. It asks for `Thumbnail.representativeSecond` (the middle of the longest stretch that
+  is not time away) and takes any frame within 30 s, so decoding always starts at a
+  keyframe. The live preview is `ScreenRecorder.preview()`: the newest captured frame,
+  taken under the recorder's queue and converted off it by `FramePreview`
+  (`VTPixelTransferSession`, by the frame's own BT.601 tags, to 480 px wide in Display P3).
+  Neither ever enlarges. Both are made in memory on each call; nothing is written to disk
+  or cached. Measurements: `research/2026-12-01/previews`.
 - Copies: `RecordingLibrary.Copy.Kind` is `.original(framesPerSecond:)`
   (`timelapse-<fps>fps.mov`, as large as the master) or `.share(speed:height:)`, and the
   file name carries it. A new attempt gets the next free name (`-2`, `-3`); nothing
   replaces an unfinished or outdated copy.
+- Menu-bar item: `MenuBarBadge` draws "● Rec" or a red dot and the elapsed time as one
+  non-template `NSImage` whose drawing handler picks colours for the menu bar's appearance.
+  A SwiftUI label keeps only one Text and one Image (a Shape or Circle is dropped, a symbol
+  loses its colour, Text loses `monospacedDigit()`), and `.accessibilityLabel` / `.help` on
+  it are ignored; the image's `accessibilityDescription` is what VoiceOver reads
+  (`research/2026-12-01/menu-bar-item`).
 - App: `RecorderModel` drives both the menu-bar item and a control window that opens at
   launch and on reopen (a crowded menu bar, the notch or Bartender can hide a new item).
-  The recordings list reads `~/Movies/onehertz` and only reads, and lists every
-  recording (it scrolls past six rows). Each row has one play button for the share copy
-  at the speed chosen in Settings (60x unless changed) and, under the pointer, a share
-  menu of the other speeds and the two full-size copies, each named by how long it plays,
-  and a folder button; right-click offers all of them. A share copy shows its progress.
-  The header card picks the display to record (`ScreenRecorder.Options.displayID`, kept
-  in user defaults; the main display when the chosen one is away). The footer's gear
-  holds the play speed, Open at Login (`SMAppService.mainApp`, only from an app bundle)
-  and Sparkle's automatic checks.
+  Both show `MenuPanel`, 584 x 470 pt in two panes. The left pane (`CapturePane`) has the
+  state, a preview card, Record / Stop Capture, the display picker
+  (`ScreenRecorder.Options.displayID`, kept in user defaults; the main display when the
+  chosen one is away), "Every 1 second" (fixed: the product is named for 1 Hz) and Speed,
+  the share-copy speed a click plays (60x unless changed). The preview card shows the
+  newest frame (`ScreenRecorder.preview()`, every 2 s) only while recording; at rest it is
+  a drawing of the display, never a live capture. The gear (⌘,) swaps the left pane for
+  `PreferencesPane`: Appearance (Auto / Light / Dark, `NSApp.appearance`), Open at Login
+  (`SMAppService.mainApp`, only from an app bundle), Log window titles
+  (`Options.logsWindowTitles`), Sparkle's automatic checks and the update status. The
+  right pane (`ClipsPane`) reads `~/Movies/onehertz` and only reads: every recording as a
+  `ClipCard` (grid) or `ClipRow` (list), kept in user defaults. A clip shows a picture
+  (`Thumbnail`) and `SessionContext.line`, read when the clip comes into view
+  (`RecorderModel.want`), two at a time, after its time away is known, at most three tries
+  a launch, the 96 most recently shown pictures kept; plus the copy's length, its size and
+  the date. This app's own recording in progress shows the live preview. Click plays the share copy; under the pointer a
+  share menu of the other speeds and the two full-size copies, each named by how long it
+  plays, and a folder button; right-click offers all of them. Pictures and context stay in
+  memory; nothing is written.
   The code lives in three targets: `OneHertzUI` holds the views and the model,
   `OneHertzApp` is the entry point and the icon, and `OneHertzSnapshots` renders the views
   offscreen. `MenuView` reads `RecorderModel` and hands plain values to `MenuPanel`
-  (`StatusCard`, `RecordingRow`, `MenuFooter`), so a tool can draw the whole window or any
-  part in any state, rows under the pointer included. `RecorderModel` takes the library
-  folder and a `UserDefaults` (a tool can draw the idle menu on a scratch library without
-  touching the app's settings). `CopyMenu` in core describes the share menu as plain
-  values. Both updaters map to one `UpdateStatus` for the footer.
+  (`CaptureState`, `Clip`, `ClipDetails`, `MenuSettings`, `UpdateState`), so a tool can
+  draw the whole window or any part in any state, clips under the pointer and Preferences
+  included. `RecorderModel` takes the library folder and a `UserDefaults` (a tool can draw
+  the idle menu on a scratch library without touching the app's settings). `CopyMenu` in
+  core describes the share menu as plain values. Both updaters map to one `UpdateStatus`.
+  `MenuPanel` paints `windowBackgroundColor` itself: the menu-bar panel is clear glass on
+  macOS 27 and ignores `containerBackground(for: .window)`
+  (`research/2026-12-01/menu-panel-opacity`).
 - Updates: a dev build's `AppUpdater` rebuilds its checkout. A public build's
   `ReleaseUpdater` runs Sparkle 2 (pinned exactly), only when Info.plist names a feed and
   key. Automatic checks stay off until the person agrees; a background find marks the
