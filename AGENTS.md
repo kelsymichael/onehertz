@@ -123,14 +123,23 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   replaces an unfinished or outdated copy.
 - App: `RecorderModel` drives both the menu-bar item and a control window that opens at
   launch and on reopen (a crowded menu bar, the notch or Bartender can hide a new item).
-  The recordings list reads `~/Movies/onehertz` and only reads. Each row has one play
-  button for the standard copy (share, 60x) and a menu of the other speeds and the two
-  full-size copies, each named by how long it plays; a share copy shows its progress.
+  The recordings list reads `~/Movies/onehertz` and only reads, and lists every
+  recording (it scrolls past six rows). Each row has one play button for the share copy
+  at the speed chosen in Settings (60x unless changed) and, under the pointer, a share
+  menu of the other speeds and the two full-size copies, each named by how long it plays,
+  and a folder button; right-click offers all of them. A share copy shows its progress.
+  The header card picks the display to record (`ScreenRecorder.Options.displayID`, kept
+  in user defaults; the main display when the chosen one is away). The footer's gear
+  holds the play speed, Open at Login (`SMAppService.mainApp`, only from an app bundle)
+  and Sparkle's automatic checks.
   The code lives in three targets: `OneHertzUI` holds the views and the model,
   `OneHertzApp` is the entry point and the icon, and `OneHertzSnapshots` renders the views
-  offscreen. `RecorderModel` takes the library folder (a tool can draw the idle menu on a
-  scratch library), and `RecordingRow` takes plain values, so a tool can draw a row in
-  any state. `CopyMenu` in core describes the row's menu as plain values.
+  offscreen. `MenuView` reads `RecorderModel` and hands plain values to `MenuPanel`
+  (`StatusCard`, `RecordingRow`, `MenuFooter`), so a tool can draw the whole window or any
+  part in any state, rows under the pointer included. `RecorderModel` takes the library
+  folder and a `UserDefaults` (a tool can draw the idle menu on a scratch library without
+  touching the app's settings). `CopyMenu` in core describes the share menu as plain
+  values. Both updaters map to one `UpdateStatus` for the footer.
 - Updates: a dev build's `AppUpdater` rebuilds its checkout. A public build's
   `ReleaseUpdater` runs Sparkle 2 (pinned exactly), only when Info.plist names a feed and
   key. Automatic checks stay off until the person agrees; a background find marks the

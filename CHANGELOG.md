@@ -6,6 +6,21 @@ the source but not yet in a download are listed under Unreleased.
 
 ## Unreleased
 
+## 0.4.0 (alpha), 2026-12-01
+
+- **A new window.** A card at the top shows whether OneHertz is ready or recording, which
+  display it records, and the Record button. Every recording is listed, newest first, with
+  how many there are and how much space they take; the list scrolls. Each row shows how
+  long the recording ran and how long its copy plays ("36:41 → 37 s"). Point at a row and
+  its play button lights up, with Share and Show in Finder beside it; right-click a row
+  for all of them. The bottom of the window has Recordings, the update status ("Up to
+  date") and Quit. It follows light and dark mode.
+- **Choose the display.** With more than one display connected, click the display's name
+  under the status and pick the one to record. OneHertz remembers it.
+- **Settings**, behind the gear at the bottom of the window: which speed the play button
+  makes (60×, 120×, 240× or 480×), Open at Login, and Check for Updates Automatically,
+  which moves here from the window.
+
 ## 0.3.0 (alpha), 2026-12-01
 
 - **Copies small enough to share.** The play button on a recording now makes a 1080p copy

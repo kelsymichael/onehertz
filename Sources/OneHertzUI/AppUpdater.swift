@@ -16,6 +16,8 @@ final class AppUpdater {
     private(set) var isBuilding = false
     private(set) var isRestarting = false
     private(set) var hasError = false
+    /// The running build matches the checkout, as of the last look.
+    private(set) var isUpToDate = false
     private(set) var readyApp: URL?
     private(set) var message: String?
     private(set) var logURL: URL?
@@ -34,13 +36,17 @@ final class AppUpdater {
               let built = try? String(contentsOf: versionFile, encoding: .utf8),
               let current = try? SourceVersion.fingerprint(at: URL(fileURLWithPath: root)),
               built == current else { return }
+        isUpToDate = true
         message = "Up to date with local source."
     }
+
+    static let checkHelp = "Build the current local source. Recordings remain in ~/Movies/onehertz."
 
     func build() {
         guard isAvailable, !isBuilding, !isRestarting else { return }
         message = nil
         hasError = false
+        isUpToDate = false
         logURL = nil
         readyApp = nil
         do {
@@ -53,6 +59,7 @@ final class AppUpdater {
             let current = try SourceVersion.fingerprint(at: root)
             if let version = Bundle.main.url(forResource: "source-version", withExtension: "txt"),
                try String(contentsOf: version, encoding: .utf8) == current {
+                isUpToDate = true
                 message = "Up to date with local source."
                 return
             }
@@ -132,34 +139,5 @@ final class AppUpdater {
         var errorDescription: String? {
             "Local source is unavailable. Build once using script/build_app.sh from the onehertz checkout to enable updates."
         }
-    }
-}
-
-struct UpdateView: View {
-    let updater: AppUpdater
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                if updater.isBuilding || updater.isRestarting {
-                    ProgressView().controlSize(.small)
-                    Text(updater.isBuilding ? "Building update…" : "Restarting…")
-                } else if updater.readyApp != nil {
-                    Button("Restart to Update") { updater.restart() }
-                } else {
-                    Button("Check for Updates…") { updater.build() }
-                        .help("Build the current local source. Recordings remain in ~/Movies/onehertz.")
-                }
-                Spacer()
-                if let log = updater.logURL {
-                    Button("Build Log") { NSWorkspace.shared.open(log) }
-                }
-            }
-            if let message = updater.message {
-                Text(message).font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .font(.callout)
     }
 }

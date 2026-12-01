@@ -11,7 +11,7 @@ import SwiftUI
 /// and AppUpdater rebuilds the checkout instead.
 ///
 /// Nothing is fetched until the person agrees: Sparkle asks on the second launch whether to
-/// check automatically, and "Check automatically" turns it off again at any time.
+/// check automatically, and "Check for Updates Automatically" turns it off again at any time.
 @MainActor
 @Observable
 final class ReleaseUpdater: NSObject {
@@ -23,6 +23,9 @@ final class ReleaseUpdater: NSObject {
     private(set) var availableVersion: String?
     /// The person chose to install while recording. The update installs once it stops.
     private(set) var isWaitingForRecording = false
+    /// The last check this session found no newer version. False until a check has run:
+    /// nothing is fetched until the person agrees.
+    private(set) var isUpToDate = false
     var checksAutomatically = false {
         didSet {
             guard let updater = controller?.updater, updater.automaticallyChecksForUpdates != checksAutomatically else { return }
@@ -87,6 +90,14 @@ extension ReleaseUpdater: SPUUpdaterDelegate {
         isWaitingForRecording = true
         return true
     }
+
+    func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        isUpToDate = false
+    }
+
+    func updaterDidNotFindUpdate(_ updater: SPUUpdater) {
+        isUpToDate = true
+    }
 }
 
 /// Gentle reminders: OneHertz has no Dock icon, so a scheduled check that finds an update
@@ -117,33 +128,5 @@ extension ReleaseUpdater: @preconcurrency SPUStandardUserDriverDelegate {
 
     func standardUserDriverWillFinishUpdateSession() {
         availableVersion = nil
-    }
-}
-
-struct ReleaseUpdateView: View {
-    let updater: ReleaseUpdater
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                if let version = updater.availableVersion {
-                    Button("Update to \(version)…") { updater.checkForUpdates() }
-                } else {
-                    Button("Check for Updates…") { updater.checkForUpdates() }
-                        .disabled(!updater.canCheckForUpdates)
-                }
-                Spacer()
-                Toggle("Check automatically", isOn: Binding(
-                    get: { updater.checksAutomatically },
-                    set: { updater.checksAutomatically = $0 }))
-                    .toggleStyle(.checkbox)
-                    .help("Once a day, ask GitHub whether a newer OneHertz is out.")
-            }
-            if updater.isWaitingForRecording {
-                Text("The update installs when you stop recording.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .font(.callout)
     }
 }

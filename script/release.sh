@@ -83,6 +83,15 @@ mkdir -p "$ROOT_DIR/dist"
 mkdir "$OUT"   # fails rather than reuse a folder
 NOTES="$OUT/release-note.md"
 release_note > "$NOTES"
+# The update window shows HTML: plain text would run the list together and show the
+# Markdown marks. A pinned Markdown turns the note into a fragment; the style keeps the
+# system font and follows light and dark mode. GitHub renders the Markdown itself.
+NOTES_HTML="$OUT/release-note.html"
+{
+  printf '%s\n' '<style>:root { color-scheme: light dark; } body { font: -apple-system-body; margin: 0 2px; } ul { padding-left: 1.1em; margin: 0; } li { margin: 0 0 0.55em; } p { margin: 0 0 0.6em; }</style>'
+  uvx --from 'markdown==3.8.2' markdown_py < "$NOTES"
+} > "$NOTES_HTML"
+if grep -q -F ']]>' "$NOTES_HTML"; then fail "the HTML release note cannot contain ]]>"; fi
 
 # 1. The app, through the same script as every dev build.
 ONEHERTZ_RELEASE=1 ONEHERTZ_BUILD_CONFIGURATION=release ONEHERTZ_RELEASE_IDENTITY="$IDENTITY" \
@@ -157,7 +166,7 @@ cat > "$APPCAST" <<XML
       <sparkle:version>$BUILD_NUMBER</sparkle:version>
       <sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
-      <description sparkle:descriptionFormat="plain-text"><![CDATA[$(cat "$NOTES")]]></description>
+      <description><![CDATA[$(cat "$NOTES_HTML")]]></description>
       <enclosure url="$DOWNLOAD_URL" length="$LENGTH" type="application/octet-stream" sparkle:edSignature="$SIGNATURE"/>
     </item>
   </channel>

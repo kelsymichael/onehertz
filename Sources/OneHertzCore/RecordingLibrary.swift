@@ -77,8 +77,10 @@ public enum RecordingLibrary {
             /// `share-1080p-60x.mp4`.
             case share(speed: ShareExporter.Speed, height: Int)
 
+            /// The height of the share copies the app makes.
+            public static let standardHeight = 1080
             /// The copy offered first: every frame, 1080p.
-            public static let standard = Kind.share(speed: .x60, height: 1080)
+            public static let standard = Kind.share(speed: .x60, height: standardHeight)
 
             /// How long this kind of copy of a master with `masterFrames` frames plays.
             public func seconds(masterFrames: Int) -> Double {

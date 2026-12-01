@@ -2,6 +2,8 @@ import AppKit
 import OneHertzCore
 import SwiftUI
 
+/// The window and the menu-bar menu. It reads the model and hands plain values to
+/// `MenuPanel`, which a tool can also draw with made-up values.
 package struct MenuView: View {
     private let model: RecorderModel
 
@@ -10,232 +12,287 @@ package struct MenuView: View {
     }
 
     package var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            header
-            if let notice = model.notice {
-                NoticeView(notice: notice, model: model)
-            }
-            Divider()
-            recent
-            Divider()
-            if model.updater.isAvailable {
-                UpdateView(updater: model.updater)
-            } else if model.releaseUpdater.isAvailable {
-                ReleaseUpdateView(updater: model.releaseUpdater)
-            }
-            HStack {
-                Button("Open Recordings Folder") { model.openFolder() }
-                Spacer()
-                Button("Quit") { NSApplication.shared.terminate(nil) }
-                    .keyboardShortcut("q")
-            }
-            .buttonStyle(.link)
-            .font(.callout)
-        }
-        .padding(14)
-        .frame(width: 340)
-        .onAppear { model.refresh() }
+        panel.onAppear { model.refresh() }
     }
 
-    private var header: some View {
-        HStack(alignment: .center, spacing: 10) {
-            Circle()
-                .fill(model.isRecording ? Color.red : Color.secondary.opacity(0.35))
-                .frame(width: 10, height: 10)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.headline)
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-            }
-            Spacer()
-            Button(recordTitle) { model.toggle() }
-                .buttonStyle(.borderedProminent)
-                .tint(model.isRecording ? .red : .accentColor)
-                .disabled(model.phase == .starting || model.phase == .stopping || model.updater.isRestarting)
-                .keyboardShortcut("r", modifiers: .command)
-                .help(recordHelp)
-        }
+    package var panel: MenuPanel {
+        MenuPanel(
+            status: status,
+            notice: model.notice,
+            recordings: model.recordings,
+            primary: model.primaryCopy,
+            exporting: { model.exporting($0) },
+            update: model.updateState,
+            settings: model.settings,
+            actions: actions)
     }
 
-    private var recordTitle: String { model.isRecording ? "Stop" : "Record" }
-    private var recordHelp: String { model.isRecording ? "Stop recording (⌘R)" : "Start recording (⌘R)" }
-
-    /// The menu's own text outside the rows, for a tool that checks it without a screen.
-    package var labels: [String] {
-        [title, detail, recordTitle, recordHelp, "Recent", "Open Recordings Folder", "Quit"]
-    }
-
-    private var title: String {
+    private var status: StatusCard.Content {
+        let display = model.recordedDisplay
+        let idle = StatusCard.Content.rate + (display.map { " · \($0.name)" } ?? "")
+        let canToggle = model.phase != .starting && model.phase != .stopping && !model.updater.isRestarting
+        let tone: StatusCard.Content.Tone
+        let title: String
+        let detail: String
         switch model.phase {
-        case .idle: "Ready"
-        case .starting: "Starting…"
-        case .recording: "Recording"
-        case .stopping: "Saving…"
+        case .idle: (tone, title, detail) = (.ready, "Ready to Capture", idle)
+        case .starting: (tone, title, detail) = (.busy, "Starting…", idle)
+        case .recording: (tone, title, detail) = (.recording, "Recording", recordingDetail)
+        case .stopping: (tone, title, detail) = (.busy, "Saving…", recordingDetail)
         }
+        return StatusCard.Content(
+            tone: tone, title: title, detail: detail, isRecording: model.isRecording, canToggle: canToggle,
+            displays: model.displays, display: display)
     }
 
-    private var detail: String {
-        guard model.isRecording else { return "One full-resolution frame per second" }
+    private var recordingDetail: String {
         var parts = [Format.clock(model.elapsed), "\(model.progress.frames) frames", Format.size(model.bytes)]
         if model.progress.droppedFrames > 0 { parts.append("\(model.progress.droppedFrames) dropped") }
         return parts.joined(separator: " · ")
     }
 
-    @ViewBuilder
-    private var recent: some View {
-        Text("Recent").font(.caption).foregroundStyle(.secondary)
-        if model.recordings.isEmpty {
-            Text("No recordings yet.").font(.callout).foregroundStyle(.secondary)
-        } else {
-            VStack(spacing: 8) {
-                ForEach(model.recordings) { recording in
-                    RecordingRow(
-                        recording: recording,
-                        export: model.exporting(recording),
-                        play: { model.play(recording, $0) },
-                        reveal: { model.reveal(recording) })
-                }
-            }
-        }
+    private var actions: MenuActions {
+        var actions = MenuActions()
+        actions.toggleRecording = { model.toggle() }
+        actions.chooseDisplay = { model.chooseDisplay($0) }
+        actions.play = { model.play($0, $1) }
+        actions.reveal = { model.reveal($0) }
+        actions.openFolder = { model.openFolder() }
+        actions.quit = { NSApplication.shared.terminate(nil) }
+        actions.openScreenRecordingSettings = { model.openScreenRecordingSettings() }
+        actions.dismissNotice = { model.dismissNotice() }
+        actions.setPlaySpeed = { model.playSpeed = $0 }
+        actions.setOpensAtLogin = { model.setOpensAtLogin($0) }
+        actions.setChecksAutomatically = { model.releaseUpdater.checksAutomatically = $0 }
+        actions.update = model.updateActions
+        return actions
     }
 }
 
-/// One recording in the list. It takes plain values and closures, not the model, so a tool
-/// can draw it in any state.
-package struct RecordingRow: View {
-    package let recording: Recording
-    /// The copy being made of this recording and how far it has got (0 to 1), if any.
-    package let export: (kind: RecordingLibrary.Copy.Kind, fraction: Double)?
-    let play: (RecordingLibrary.Copy.Kind) -> Void
-    let reveal: () -> Void
+/// What the panel's buttons do. Every one does nothing unless set, so a tool can draw the
+/// panel without playing, recording or opening anything.
+package struct MenuActions {
+    package var toggleRecording: @MainActor () -> Void = {}
+    package var chooseDisplay: @MainActor (UInt32) -> Void = { _ in }
+    package var play: @MainActor (Recording, RecordingLibrary.Copy.Kind) -> Void = { _, _ in }
+    package var reveal: @MainActor (Recording) -> Void = { _ in }
+    package var openFolder: @MainActor () -> Void = {}
+    package var quit: @MainActor () -> Void = {}
+    package var openScreenRecordingSettings: @MainActor () -> Void = {}
+    package var dismissNotice: @MainActor () -> Void = {}
+    package var setPlaySpeed: @MainActor (ShareExporter.Speed) -> Void = { _ in }
+    package var setOpensAtLogin: @MainActor (Bool) -> Void = { _ in }
+    package var setChecksAutomatically: @MainActor (Bool) -> Void = { _ in }
+    package var update = UpdateActions()
+
+    package init() {}
+}
+
+package struct UpdateActions {
+    package var check: @MainActor () -> Void = {}
+    package var restart: @MainActor () -> Void = {}
+    /// Dev builds: opens the build log.
+    package var showLog: (@MainActor () -> Void)?
+
+    package init() {}
+}
+
+/// The whole window: the status card, a notice when there is one, the recordings, and the
+/// footer. Plain values and closures only.
+package struct MenuPanel: View {
+    package static let width: CGFloat = 360
+    /// Rows shown before the list scrolls. Past it, half a row more shows there is more.
+    static let visibleRows = 6
+    static let rowSpacing: CGFloat = 2
+
+    let status: StatusCard.Content
+    let notice: RecorderModel.Notice?
+    let recordings: [Recording]
+    let primary: RecordingLibrary.Copy.Kind
+    let exporting: (Recording) -> (kind: RecordingLibrary.Copy.Kind, fraction: Double)?
+    let update: UpdateState?
+    let settings: MenuSettings
+    let actions: MenuActions
+    /// A row to draw as if the pointer were over it.
+    let hovered: Recording.ID?
 
     package init(
-        recording: Recording,
-        export: (kind: RecordingLibrary.Copy.Kind, fraction: Double)?,
-        play: @escaping (RecordingLibrary.Copy.Kind) -> Void,
-        reveal: @escaping () -> Void
+        status: StatusCard.Content,
+        notice: RecorderModel.Notice? = nil,
+        recordings: [Recording],
+        primary: RecordingLibrary.Copy.Kind = .standard,
+        exporting: @escaping (Recording) -> (kind: RecordingLibrary.Copy.Kind, fraction: Double)? = { _ in nil },
+        update: UpdateState?,
+        settings: MenuSettings,
+        actions: MenuActions = MenuActions(),
+        hovered: Recording.ID? = nil
     ) {
-        self.recording = recording
-        self.export = export
-        self.play = play
-        self.reveal = reveal
+        self.status = status
+        self.notice = notice
+        self.recordings = recordings
+        self.primary = primary
+        self.exporting = exporting
+        self.update = update
+        self.settings = settings
+        self.actions = actions
+        self.hovered = hovered
     }
-
-    package static let moreHelp = "Other speeds, and full-size copies"
-    package static let revealHelp = "Show in Finder"
 
     package var body: some View {
-        HStack(spacing: 6) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(.callout)
-                    .lineLimit(1)
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .lineLimit(1)
+        VStack(spacing: 0) {
+            StatusCard(content: status, toggle: actions.toggleRecording, chooseDisplay: actions.chooseDisplay)
+                .padding(12)
+            if let notice {
+                NoticeCard(notice: notice, actions: actions)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 12)
             }
-            Spacer(minLength: 4)
-            if !recording.isInProgress {
-                Button {
-                    play(.standard)
-                } label: {
-                    if let export {
-                        ProgressView(value: export.fraction)
-                            .progressViewStyle(.circular)
-                            .controlSize(.small)
-                            .accessibilityLabel("Making a copy")
-                    } else {
-                        Image(systemName: "play.fill")
-                            .accessibilityLabel("Play")
+            Divider()
+            recentHeader
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 4)
+            list
+            Divider()
+            MenuFooter(update: update, settings: settings, actions: actions)
+                .padding(.horizontal, 16)
+                .frame(height: 40)
+        }
+        .frame(width: Self.width)
+    }
+
+    private var recentHeader: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(Self.recentTitle)
+                .textCase(.uppercase)
+                .font(.subheadline.weight(.semibold))
+                .tracking(0.5)
+            Spacer()
+            if !recordings.isEmpty {
+                Text(summary).monospacedDigit().font(.subheadline)
+            }
+        }
+        .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private var list: some View {
+        if recordings.isEmpty {
+            Text(Self.emptyText)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 14)
+        } else {
+            ScrollView {
+                LazyVStack(spacing: Self.rowSpacing) {
+                    ForEach(recordings) { recording in
+                        RecordingRow(
+                            recording: recording,
+                            export: exporting(recording),
+                            primary: primary,
+                            hovering: recording.id == hovered,
+                            play: { actions.play(recording, $0) },
+                            reveal: { actions.reveal(recording) })
                     }
                 }
-                .disabled(export != nil)
-                .help(help(for: .standard))
-                Menu {
-                    ForEach(copyMenu.sections, id: \.title) { section in
-                        Section(section.title) {
-                            ForEach(section.items, id: \.title) { item in
-                                Button(item.title) { play(item.kind) }
-                                    .help(help(for: item.kind))
-                            }
-                        }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .accessibilityLabel("More copies")
-                }
-                .menuStyle(.button)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help(Self.moreHelp)
+                .padding(.horizontal, 8)
+                .padding(.bottom, 8)
             }
-            Button {
-                reveal()
-            } label: {
-                Image(systemName: "folder")
-                    .accessibilityLabel("Show in Finder")
-            }
-            .help(Self.revealHelp)
-        }
-        .controlSize(.small)
-    }
-
-    package var title: String {
-        recording.created.map(Format.day) ?? recording.name
-    }
-
-    /// The menu behind the ellipsis button. A recording that was not closed cleanly has no
-    /// frame count to name the lengths by.
-    package var copyMenu: CopyMenu {
-        CopyMenu(masterFrames: recording.summary?.frames)
-    }
-
-    package func help(for kind: RecordingLibrary.Copy.Kind) -> String {
-        let made = recording.playable.contains(kind)
-        switch kind {
-        case .share(let speed, let height):
-            return made ? "Play the \(height)p copy at \(speed.rawValue)×" : "Make a small \(height)p copy at \(speed.rawValue)× and play it"
-        case .original(let rate):
-            return made ? "Play the full-size \(rate) fps copy" : "Make a full-size \(rate) fps copy and play it"
+            .scrollIndicators(.automatic)
+            .frame(height: listHeight)
         }
     }
 
-    package var detail: String {
-        if recording.isInProgress { return "Recording… · \(Format.size(recording.bytes))" }
-        if let export, case .share = export.kind {
-            return "Making a copy… \(Int(export.fraction * 100))%"
+    /// Whole rows up to `visibleRows`; past it, half a row more, so the cut shows the list scrolls.
+    private var listHeight: CGFloat {
+        let pitch = RecordingRow.height + Self.rowSpacing
+        guard recordings.count > Self.visibleRows else {
+            return CGFloat(recordings.count) * pitch - Self.rowSpacing + 8
         }
-        guard let summary = recording.summary else { return "Not closed cleanly · \(Format.size(recording.bytes))" }
-        return "\(Format.clock(summary.seconds)) · \(summary.frames) frames · \(Format.size(recording.bytes))"
+        return (CGFloat(Self.visibleRows) + 0.5) * pitch
+    }
+
+    package static let recentTitle = "Recent"
+    package static let emptyText = "No recordings yet. Press Record to start."
+
+    /// "9 recordings · 1.05 GB": how many, and the masters' total size.
+    package var summary: String {
+        let count = recordings.count == 1 ? "1 recording" : "\(recordings.count) recordings"
+        return "\(count) · \(Format.size(recordings.reduce(0) { $0 + $1.bytes }))"
+    }
+
+    /// Everything a person would read in the panel, for a tool that checks it without a screen.
+    package var labels: [String] {
+        var lines = ["== status card"] + status.labels
+        if let notice { lines += ["== notice", notice.text] }
+        lines += ["== list", "\(Self.recentTitle.uppercased())  \(recordings.isEmpty ? "" : summary)"]
+        if recordings.isEmpty { lines.append(Self.emptyText) }
+        for recording in recordings {
+            lines += RecordingRow.labels(
+                for: RecordingRow(recording: recording, export: exporting(recording), primary: primary, play: { _ in }, reveal: {}))
+        }
+        lines += ["== footer", "button: \(MenuFooter.folderTitle); help: \(MenuFooter.folderHelp)", "menu: \(MenuFooter.settingsTitle)"]
+        lines += settings.labels.map { "  " + $0 }
+        if let update { lines += update.labels }
+        lines.append("button: Quit (⌘Q)")
+        return lines
     }
 }
 
-private struct NoticeView: View {
+extension RecordingRow {
+    /// One row as a person reads it, its menus included.
+    package static func labels(for row: RecordingRow) -> [String] {
+        var lines = ["row: \(row.title)", "  detail: \(row.detail)"]
+        if !row.metaHelp.isEmpty { lines.append("  detail help: \(row.metaHelp)") }
+        if !row.recording.isInProgress {
+            if row.export != nil {
+                lines.append("  play button: making a copy; help: \(row.help(for: row.primary))")
+            } else {
+                lines.append("  play button: play; help: \(row.help(for: row.primary))")
+            }
+            lines.append("  on hover: share menu (help: \(shareHelp)), folder (help: \(revealHelp))")
+            for section in row.copyMenu.sections {
+                lines.append("    \(section.title)")
+                for item in section.items {
+                    lines.append("      \(item.title)  (help: \(row.help(for: item.kind)))")
+                }
+            }
+            lines.append("  right-click: \(playTitle), the share items, \(revealHelp)")
+        } else {
+            lines.append("  on hover: folder (help: \(revealHelp)); right-click: \(revealHelp)")
+        }
+        return lines
+    }
+}
+
+private struct NoticeCard: View {
     let notice: RecorderModel.Notice
-    let model: RecorderModel
+    let actions: MenuActions
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(notice.text)
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 8) {
+            Label {
+                Text(notice.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+            .font(.callout)
             HStack {
                 if notice.needsPermission {
-                    Button("Open Settings") { model.openScreenRecordingSettings() }
-                    Button("Quit OneHertz") { NSApplication.shared.terminate(nil) }
+                    Button("Open Settings") { actions.openScreenRecordingSettings() }
+                    Button("Quit OneHertz") { actions.quit() }
                 }
-                Button("Dismiss") { model.dismissNotice() }
+                Button("Dismiss") { actions.dismissNotice() }
             }
             .controlSize(.small)
         }
-        .padding(8)
+        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.yellow.opacity(0.15), in: RoundedRectangle(cornerRadius: 6))
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.orange.opacity(0.12)))
     }
 }
 

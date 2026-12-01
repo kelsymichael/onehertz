@@ -88,7 +88,7 @@ to allow it. Choose Always Allow.
 4. **Publish.** Run the two `gh` commands it prints: one makes a draft release with the
    three files and your notes, the other makes it the latest once you have read it. Never
    mark a release as a pre-release: `latest` skips those, and so would every update check.
-5. **Check.** In the previous release, Check for Updates… offers the new version. (0.2.0 is
+5. **Check.** In the previous release, a check for updates offers the new version. (0.2.0 is
    the first release with updates, so there is no older copy to try it from.)
 
 ## The disk image window
@@ -115,9 +115,10 @@ the app icon.
   build embeds `Sparkle.framework`, signed inside out (helpers, framework, app; never
   `--deep`). Only a public build's Info.plist has `SUFeedURL` and `SUPublicEDKey`, so dev
   builds and other people's builds never look for updates; dev builds keep their own
-  Check for Updates…, which rebuilds the checkout.
+  Check for Updates, which rebuilds the checkout.
 - Nothing is fetched until the person agrees. Sparkle asks on the second launch whether to
-  check automatically, and "Check automatically" in the window turns it off again. A check
+  check automatically, and "Check for Updates Automatically" behind the window's gear turns
+  it off again. A check
   asks GitHub for `appcast.xml` once a day; Sparkle's system profile is off.
 - `SUVerifyUpdateBeforeExtraction` checks the disk image's signature before anything in it
   is opened. `SURequireSignedFeed` checks the feed's own signature too: a feed changed by

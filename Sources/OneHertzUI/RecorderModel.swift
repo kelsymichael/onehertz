@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import Observation
 import OneHertzCore
+import ServiceManagement
 
 /// Everything the menu and the window show and do. Lives on the main actor; the recorder
 /// does its own work on its own queue.
@@ -12,10 +13,15 @@ package final class RecorderModel {
         case idle, starting, recording, stopping
     }
 
-    struct Notice: Equatable {
-        var text: String
+    package struct Notice: Equatable {
+        package var text: String
         /// True when the fix is to allow OneHertz to record the screen, then relaunch it.
-        var needsPermission = false
+        package var needsPermission = false
+
+        package init(text: String, needsPermission: Bool = false) {
+            self.text = text
+            self.needsPermission = needsPermission
+        }
     }
 
     package static let shared = RecorderModel()
@@ -27,6 +33,16 @@ package final class RecorderModel {
     private(set) var elapsed: TimeInterval = 0
     private(set) var notice: Notice?
     private(set) var recordings: [Recording] = []
+    /// The displays that can be recorded, the main display (the one with the menu bar) first.
+    private(set) var displays: [DisplayChoice] = []
+    /// The display the person chose, kept between launches. Nil, or one that is not
+    /// connected, records the main display.
+    private(set) var chosenDisplayID: UInt32?
+    /// The speed of the share copy a row's play button makes, kept between launches.
+    var playSpeed = ShareExporter.Speed.x60 {
+        didSet { defaults.set(playSpeed.rawValue, forKey: Keys.playSpeed) }
+    }
+    private(set) var loginItem = MenuSettings.LoginItem.unavailable
     /// Dev builds: rebuilds the local checkout.
     let updater = AppUpdater()
     /// Public builds: Sparkle updates from the release feed.
@@ -59,11 +75,26 @@ package final class RecorderModel {
 
     /// The folder recordings are kept in, and where a new one goes.
     private let root: URL
+    private let defaults: UserDefaults
+    private var screenObserver: NSObjectProtocol?
 
-    package init(root: URL = RecordingLibrary.standardRoot) {
+    private enum Keys {
+        static let playSpeed = "playSpeed"
+        static let displayID = "displayID"
+    }
+
+    package init(root: URL = RecordingLibrary.standardRoot, defaults: UserDefaults = .standard) {
         self.root = root
+        self.defaults = defaults
+        if let speed = ShareExporter.Speed(rawValue: defaults.integer(forKey: Keys.playSpeed)) { playSpeed = speed }
+        if let id = defaults.object(forKey: Keys.displayID) as? NSNumber { chosenDisplayID = id.uint32Value }
         updater.finishWork = { [weak self] in await self?.finishBeforeQuit() }
         releaseUpdater.isRecording = { [weak self] in self?.isRecording ?? false }
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.displays = Self.connectedDisplays() }
+        }
         refresh()
     }
 
@@ -111,7 +142,9 @@ package final class RecorderModel {
 
     private func performStart() async {
         let folder = SessionFolder.standard(startingAt: Date(), in: root)
-        let recorder = ScreenRecorder(folder: folder)
+        var options = ScreenRecorder.Options()
+        options.displayID = recordedDisplay?.id
+        let recorder = ScreenRecorder(folder: folder, options: options)
         do {
             session = try await recorder.start { [weak self] reason in
                 Task { @MainActor in self?.stopRecording(because: reason) }
@@ -200,7 +233,9 @@ package final class RecorderModel {
     // MARK: Recordings
 
     func refresh() {
-        recordings = RecordingLibrary.recordings(in: root, active: folder)
+        recordings = RecordingLibrary.recordings(in: root, limit: .max, active: folder)
+        displays = Self.connectedDisplays()
+        loginItem = Self.currentLoginItem()
     }
 
     /// The copy being made of this recording, and how far it has got (0 to 1). With several
@@ -273,5 +308,113 @@ package final class RecorderModel {
 
     func dismissNotice() {
         notice = nil
+    }
+
+    // MARK: Displays
+
+    /// The display the next recording uses: the chosen one if it is connected, else the main display.
+    var recordedDisplay: DisplayChoice? {
+        displays.first { $0.id == chosenDisplayID } ?? displays.first
+    }
+
+    func chooseDisplay(_ id: UInt32) {
+        guard phase == .idle else { return }
+        chosenDisplayID = id
+        defaults.set(NSNumber(value: id), forKey: Keys.displayID)
+    }
+
+    /// The built-in display is named "Built-in Display": macOS's own names for it ("Built-in
+    /// Liquid Retina XDR Display") do not fit beside the Record button.
+    static func connectedDisplays() -> [DisplayChoice] {
+        let main = CGMainDisplayID()
+        let found = NSScreen.screens.compactMap { screen -> DisplayChoice? in
+            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return nil }
+            let id = number.uint32Value
+            return DisplayChoice(id: id, name: CGDisplayIsBuiltin(id) != 0 ? "Built-in Display" : screen.localizedName)
+        }
+        return found.filter { $0.id == main } + found.filter { $0.id != main }
+    }
+
+    // MARK: Settings
+
+    /// The copy a row's play button opens.
+    var primaryCopy: RecordingLibrary.Copy.Kind {
+        .share(speed: playSpeed, height: RecordingLibrary.Copy.Kind.standardHeight)
+    }
+
+    var settings: MenuSettings {
+        MenuSettings(
+            playSpeed: playSpeed, loginItem: loginItem,
+            checksAutomatically: releaseUpdater.isAvailable ? releaseUpdater.checksAutomatically : nil)
+    }
+
+    /// Opens OneHertz when the person logs in, through macOS's login items. macOS may ask
+    /// the person to allow it in System Settings first; then this opens that page.
+    func setOpensAtLogin(_ on: Bool) {
+        guard loginItem != .unavailable else { return }
+        do {
+            if on {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+        } catch {
+            notice = Notice(text: "Could not change Open at Login: \(error.localizedDescription)")
+        }
+        loginItem = Self.currentLoginItem()
+        if on, loginItem == .needsApproval { SMAppService.openSystemSettingsLoginItems() }
+    }
+
+    /// Only an app bundle can be a login item: `swift run` and the snapshot tool cannot.
+    static func currentLoginItem() -> MenuSettings.LoginItem {
+        guard Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier != nil else { return .unavailable }
+        switch SMAppService.mainApp.status {
+        case .enabled: return .on
+        case .requiresApproval: return .needsApproval
+        case .notRegistered, .notFound: return .off
+        @unknown default: return .off
+        }
+    }
+
+    // MARK: Updates
+
+    /// Where updates stand, for the footer. Nil in a build that has no way to update.
+    var updateState: UpdateState? {
+        if updater.isAvailable {
+            let status: UpdateStatus =
+                if updater.isRestarting { .restarting }
+                else if updater.isBuilding { .building }
+                else if updater.readyApp != nil { .readyToRestart }
+                else if updater.hasError { .failed(message: updater.message ?? "The update could not be built.") }
+                else if updater.isUpToDate { .upToDate }
+                else { .check(enabled: true) }
+            let help = updater.isUpToDate && !updater.hasError
+                ? "Up to date with the local source. Click to check again."
+                : updater.readyApp != nil ? updater.message : AppUpdater.checkHelp
+            return UpdateState(status: status, help: help, hasLog: updater.logURL != nil)
+        }
+        if releaseUpdater.isAvailable {
+            let status: UpdateStatus =
+                if releaseUpdater.isWaitingForRecording { .waitingForRecording }
+                else if let version = releaseUpdater.availableVersion { .available(version: version) }
+                else if releaseUpdater.isUpToDate { .upToDate }
+                else { .check(enabled: releaseUpdater.canCheckForUpdates) }
+            return UpdateState(status: status)
+        }
+        return nil
+    }
+
+    var updateActions: UpdateActions {
+        var actions = UpdateActions()
+        if updater.isAvailable {
+            actions.check = { [updater] in updater.build() }
+            actions.restart = { [updater] in updater.restart() }
+            actions.showLog = { [updater] in
+                if let log = updater.logURL { NSWorkspace.shared.open(log) }
+            }
+        } else if releaseUpdater.isAvailable {
+            actions.check = { [releaseUpdater] in releaseUpdater.checkForUpdates() }
+        }
+        return actions
     }
 }

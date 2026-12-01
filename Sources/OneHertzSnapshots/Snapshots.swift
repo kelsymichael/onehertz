@@ -84,73 +84,121 @@ enum Snapshots {
 
     // MARK: Scenes
 
-    static let rowWidth: CGFloat = 340
+    static let width = MenuPanel.width
 
     static func makeScenes(library: URL) -> [Scene] {
-        let model = RecorderModel(root: library)
         var scenes: [Scene] = []
 
-        // The whole menu, on the scratch library. Its rows are read the way MenuView builds them.
-        var menuLabels = MenuView(model: model).labels
-        for recording in RecordingLibrary.recordings(in: library) {
-            menuLabels += rowLabels(for: row(recording, export: nil))
-        }
-        scenes.append(Scene(name: "menu-idle", view: AnyView(MenuView(model: model)), labels: menuLabels))
+        // The real window on the scratch library, as the model builds it.
+        let menu = MenuView(model: RecorderModel(root: library, defaults: scratchDefaults()))
+        scenes.append(Scene(name: "menu-idle", view: AnyView(menu), labels: menu.panel.labels))
+
+        // The panel with made-up recordings: a list long enough to scroll, one row under
+        // the pointer, two displays to choose from.
+        let list = madeUpRecordings()
+        let displays = [DisplayChoice(id: 1, name: "Built-in Display"), DisplayChoice(id: 2, name: "Studio Display")]
+        let ready = StatusCard.Content(
+            tone: .ready, title: "Ready to Capture", detail: "\(StatusCard.Content.rate) · \(displays[0].name)",
+            isRecording: false, canToggle: true, displays: displays, display: displays[0])
+        let releaseSettings = MenuSettings(playSpeed: .x60, loginItem: .on, checksAutomatically: true)
+        scenes.append(panelScene("menu-list", MenuPanel(
+            status: ready, recordings: list, update: UpdateState(status: .upToDate),
+            settings: releaseSettings, hovered: list[2].id)))
+
+        // Recording, with a copy of another recording being made and an update waiting.
+        let live = Recording(
+            folder: SessionFolder(url: URL(fileURLWithPath: "/made-up/2026-01-10_08-00-00")),
+            summary: nil, bytes: 9_400_000, isInProgress: true, playable: [],
+            created: madeUp(day: 10, hour: 8, minute: 0))
+        let recording = StatusCard.Content(
+            tone: .recording, title: "Recording", detail: "12:34 · 754 frames · 9.4 MB",
+            isRecording: true, canToggle: true, displays: displays, display: displays[0])
+        let making = list[1].id
+        scenes.append(panelScene("menu-recording", MenuPanel(
+            status: recording, recordings: [live] + list.prefix(4), primary: .share(speed: .x120, height: 1080),
+            exporting: { $0.id == making ? (kind: .share(speed: .x120, height: 1080), fraction: 0.4) : nil },
+            update: UpdateState(status: .available(version: "0.4.0")),
+            settings: MenuSettings(playSpeed: .x120, loginItem: .off, checksAutomatically: false))))
+
+        // A first launch: nothing recorded, permission missing, one display, a dev build.
+        let first = StatusCard.Content(
+            tone: .ready, title: "Ready to Capture", detail: "\(StatusCard.Content.rate) · \(displays[0].name)",
+            isRecording: false, canToggle: true, displays: [displays[0]], display: displays[0])
+        scenes.append(panelScene("menu-empty", MenuPanel(
+            status: first,
+            notice: RecorderModel.Notice(
+                text: "OneHertz needs permission to record the screen. Allow OneHertz in System Settings › Privacy & Security, then quit OneHertz and open it again.",
+                needsPermission: true),
+            recordings: [], update: UpdateState(status: .check(enabled: true)),
+            settings: MenuSettings(playSpeed: .x60, loginItem: .unavailable, checksAutomatically: nil))))
 
         // Single rows, made-up values with realistic numbers.
-        let clean = Recording(
-            folder: SessionFolder(url: URL(fileURLWithPath: "/made-up/2026-01-02_03-04-05")),
-            summary: summary(frames: 2201, seconds: 2201, bytes: 62_000_000),
-            bytes: 62_000_000, isInProgress: false, playable: [], created: madeUpDate)
+        let clean = list[2]
         let share = RecordingLibrary.Copy.Kind.standard
-        let rows: [(String, Recording, Double?)] = [
-            ("row-ready", clean, nil),
-            ("row-making-0", clean, 0),
-            ("row-making-40", clean, 0.4),
-            ("row-making-99", clean, 0.99),
-            ("row-recording", Recording(
-                folder: clean.folder, summary: nil, bytes: 9_000_000, isInProgress: true, playable: [], created: madeUpDate), nil),
-            ("row-not-closed", Recording(
-                folder: clean.folder, summary: nil, bytes: 62_000_000, isInProgress: false, playable: [], created: madeUpDate), nil),
+        let rows: [(String, Recording, Double?, Bool)] = [
+            ("row-ready", clean, nil, false),
+            ("row-hover", clean, nil, true),
+            ("row-making-40", clean, 0.4, false),
+            ("row-recording", live, nil, true),
+            ("row-not-closed", list[7], nil, true),
         ]
-        for (name, recording, fraction) in rows {
-            let made = row(recording, export: fraction.map { (kind: share, fraction: $0) })
-            let framed = made
-                .padding(14)
-                .frame(width: rowWidth)
-            scenes.append(Scene(name: name, view: AnyView(framed), labels: rowLabels(for: made)))
+        for (name, recording, fraction, hovering) in rows {
+            let made = RecordingRow(
+                recording: recording, export: fraction.map { (kind: share, fraction: $0) }, hovering: hovering,
+                play: { _ in }, reveal: {})
+            let framed = made.padding(8).frame(width: width)
+            scenes.append(Scene(name: name, view: AnyView(framed), labels: RecordingRow.labels(for: made)))
+        }
+
+        // The footer in each update state the scenes above do not show.
+        let footers: [(String, UpdateState, MenuSettings)] = [
+            ("footer-waiting", UpdateState(status: .waitingForRecording), releaseSettings),
+            ("footer-building", UpdateState(status: .building), MenuSettings()),
+            ("footer-ready", UpdateState(status: .readyToRestart, help: "Update ready."), MenuSettings()),
+            ("footer-failed", UpdateState(status: .failed(message: "The update could not be built."), hasLog: true), MenuSettings()),
+        ]
+        for (name, update, settings) in footers {
+            let footer = MenuFooter(update: update, settings: settings).padding(.horizontal, 16).frame(width: width, height: 40)
+            scenes.append(Scene(name: name, view: AnyView(footer), labels: update.labels))
         }
         return scenes
     }
 
-    static func row(_ recording: Recording, export: (kind: RecordingLibrary.Copy.Kind, fraction: Double)?) -> RecordingRow {
-        // The closures do nothing: the tool never plays or reveals.
-        RecordingRow(recording: recording, export: export, play: { _ in }, reveal: {})
+    static func panelScene(_ name: String, _ panel: MenuPanel) -> Scene {
+        Scene(name: name, view: AnyView(panel), labels: panel.labels)
     }
 
-    static func rowLabels(for row: RecordingRow) -> [String] {
-        var lines = ["title: \(row.title)", "detail: \(row.detail)"]
-        if !row.recording.isInProgress {
-            if row.export != nil {
-                lines.append("play button: making a copy; help: \(row.help(for: .standard))")
-            } else {
-                lines.append("play button: play; help: \(row.help(for: .standard))")
-            }
-            lines.append("more button help: \(RecordingRow.moreHelp)")
-            lines.append("copy menu:")
-            for section in row.copyMenu.sections {
-                lines.append("  \(section.title)")
-                for item in section.items {
-                    lines.append("    \(item.title)  (help: \(row.help(for: item.kind)))")
-                }
-            }
+    /// A defaults domain of the tool's own that it never writes, so the real app's settings
+    /// are neither read nor changed.
+    static func scratchDefaults() -> UserDefaults {
+        UserDefaults(suiteName: "onehertz.snapshots.scratch") ?? .standard
+    }
+
+    static func madeUpRecordings() -> [Recording] {
+        let specs: [(day: Int, hour: Int, minute: Int, frames: Int?, bytes: Int)] = [
+            (9, 16, 12, 88, 4_200_000),
+            (9, 9, 5, 468, 13_000_000),
+            (8, 14, 10, 2201, 62_000_000),
+            (6, 11, 15, 2861, 114_900_000),
+            (5, 16, 29, 3454, 487_000_000),
+            (4, 13, 54, 1362, 237_900_000),
+            (3, 9, 43, 1729, 95_500_000),
+            (3, 9, 41, nil, 1_400_000),
+            (2, 7, 3, 3723, 1_210_000_000),
+        ]
+        return specs.map { spec in
+            let created = madeUp(day: spec.day, hour: spec.hour, minute: spec.minute)
+            let name = String(format: "2026-01-%02d_%02d-%02d-00", spec.day, spec.hour, spec.minute)
+            return Recording(
+                folder: SessionFolder(url: URL(fileURLWithPath: "/made-up/\(name)")),
+                summary: spec.frames.map { summary(frames: $0, seconds: Double($0), bytes: spec.bytes) },
+                bytes: spec.bytes, isInProgress: false,
+                playable: spec.frames == 2201 ? [.standard] : [], created: created)
         }
-        lines.append("reveal button help: \(RecordingRow.revealHelp)")
-        return lines
     }
 
-    static var madeUpDate: Date {
-        Calendar.current.date(from: DateComponents(year: 2026, month: 1, day: 2, hour: 3, minute: 4, second: 5))!
+    static func madeUp(day: Int, hour: Int, minute: Int) -> Date {
+        Calendar.current.date(from: DateComponents(year: 2026, month: 1, day: day, hour: hour, minute: minute))!
     }
 
     /// Decoded, because the summary's own initialiser is internal to core.
@@ -167,7 +215,7 @@ enum Snapshots {
         let host = NSHostingView(rootView: view.background(Color(nsColor: .windowBackgroundColor)))
         host.appearance = NSAppearance(named: name)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: rowWidth, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+            contentRect: NSRect(x: 0, y: 0, width: width, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = host
         window.setContentSize(host.fittingSize)
         // Let SwiftUI lay out and the model's first refresh land.
