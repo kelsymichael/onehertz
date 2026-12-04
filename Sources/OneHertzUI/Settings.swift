@@ -90,6 +90,40 @@ package enum AppearanceChoice: String, CaseIterable, Sendable {
 }
 
 /// Clips as cards with pictures, or as a compact list.
+/// The order of the clip list. A recording in progress always comes first.
+package enum ClipSort: String, CaseIterable, Sendable {
+    case newest, oldest, longest, largest
+
+    package var title: String {
+        switch self {
+        case .newest: "Newest First"
+        case .oldest: "Oldest First"
+        case .longest: "Longest First"
+        case .largest: "Largest First"
+        }
+    }
+
+    /// `recordings` in this order. A recording with no length (not closed, unreadable)
+    /// sorts as the shortest; ties keep newest first.
+    package func sorted(_ recordings: [Recording]) -> [Recording] {
+        func newer(_ a: Recording, _ b: Recording) -> Bool {
+            (a.created ?? .distantPast, a.name) > (b.created ?? .distantPast, b.name)
+        }
+        return recordings.sorted { a, b in
+            if a.isInProgress != b.isInProgress { return a.isInProgress }
+            switch self {
+            case .newest: return newer(a, b)
+            case .oldest: return newer(b, a)
+            case .longest:
+                let (x, y) = (a.summary?.seconds ?? -1, b.summary?.seconds ?? -1)
+                return x == y ? newer(a, b) : x > y
+            case .largest:
+                return a.bytes == b.bytes ? newer(a, b) : a.bytes > b.bytes
+            }
+        }
+    }
+}
+
 package enum ClipLayout: String, CaseIterable, Sendable {
     case grid, list
 }
@@ -113,11 +147,18 @@ package struct MenuSettings: Equatable, Sendable {
     /// Whether new recordings log the front window's title with each frame.
     package var logsWindowTitles: Bool
     package var layout: ClipLayout
+    package var sort: ClipSort
+    /// Whether the overview above the clips shows its details. The menu-bar panel and the
+    /// window each keep their own.
+    package var showsOverview: Bool
 
     package init(
         playSpeed: ShareExporter.Speed = .x60, loginItem: LoginItem = .off, checksAutomatically: Bool? = nil,
-        appearance: AppearanceChoice = .system, logsWindowTitles: Bool = true, layout: ClipLayout = .grid
+        appearance: AppearanceChoice = .system, logsWindowTitles: Bool = true, layout: ClipLayout = .grid,
+        sort: ClipSort = .newest, showsOverview: Bool = false
     ) {
+        self.sort = sort
+        self.showsOverview = showsOverview
         self.playSpeed = playSpeed
         self.loginItem = loginItem
         self.checksAutomatically = checksAutomatically

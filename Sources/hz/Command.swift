@@ -20,6 +20,10 @@ enum Command {
           It leaves out time away (2 minutes or more with no input and nothing happening
           on screen, and locked time) and holds a marked frame where each gap was;
           --keep-away keeps every frame.
+      hz recover <FOLDER>
+          For a recording that was not closed (the app quit, or the Mac lost power): count
+          the frames that reached master.mov and write the missing summary.json, so the
+          recording has a length again. The master is only read.
       hz --version
 
     hz never overwrites or deletes a file.
@@ -35,6 +39,9 @@ enum Command {
             case "export":
                 arguments.removeFirst()
                 try await export(arguments)
+            case "recover":
+                arguments.removeFirst()
+                try await recover(arguments)
             case "--version":
                 print("hz \(OneHertz.version)")
             case nil, "--help", "-h":
@@ -122,6 +129,18 @@ enum Command {
             try? FileHandle.standardError.write(contentsOf: Data("hz: the recording was cut short: \(interruption)\n".utf8))
             exit(3)
         }
+    }
+
+    // MARK: recover
+
+    static func recover(_ arguments: [String]) async throws {
+        guard arguments.count == 1, let path = arguments.first, !path.hasPrefix("-") else {
+            throw UsageError("recover takes one recording folder.")
+        }
+        let folder = SessionFolder(url: URL(fileURLWithPath: path))
+        let summary = try await Recovery.close(folder)
+        print("Recovered \(summary.frames) frames (\(Int(summary.seconds)) s) of \(folder.master.path)")
+        print("→ \(folder.summary.path)")
     }
 
     // MARK: export

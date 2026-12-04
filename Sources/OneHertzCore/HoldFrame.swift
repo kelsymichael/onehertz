@@ -82,7 +82,8 @@ enum HoldFrame {
 
     private static func coverage(of label: String, width: Int, height: Int) throws -> Coverage {
         var bytes = [UInt8](repeating: 0, count: width * height)
-        let drawn = bytes.withUnsafeMutableBytes { raw -> Bool in
+        // Core Text raises Objective-C exceptions; under `Guarded` one fails this copy only.
+        let drawn = try Guarded.run("drawing the hold label") { bytes.withUnsafeMutableBytes { raw -> Bool in
             guard let context = CGContext(
                 data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
                 space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
@@ -102,7 +103,7 @@ enum HoldFrame {
                 y: (CGFloat(height) - bounds.height) / 2 - bounds.minY)
             CTLineDraw(line, context)
             return true
-        }
+        } }
         guard drawn else { throw OneHertzError.writerFailed("could not draw the hold label") }
         return Coverage(bytes: bytes, width: width)
     }

@@ -15,7 +15,9 @@ let package = Package(
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
     ],
     targets: [
-        .target(name: "OneHertzCore"),
+        // One Objective-C function: Swift cannot catch an Objective-C exception.
+        .target(name: "OneHertzGuard"),
+        .target(name: "OneHertzCore", dependencies: ["OneHertzGuard"]),
         .executableTarget(name: "hz", dependencies: ["OneHertzCore"]),
         // The views and the model. A library, so the menu-bar app and the snapshot tool can
         // both use them (an executable target cannot be imported).
@@ -35,5 +37,6 @@ let package = Package(
         // A developer tool: draws the views offscreen into image files and a text dump.
         .executableTarget(name: "OneHertzSnapshots", dependencies: ["OneHertzUI", "OneHertzCore"]),
         .testTarget(name: "OneHertzCoreTests", dependencies: ["OneHertzCore"]),
+        .testTarget(name: "OneHertzUITests", dependencies: ["OneHertzUI", "OneHertzCore"]),
     ]
 )

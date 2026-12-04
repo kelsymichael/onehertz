@@ -115,8 +115,13 @@ public enum ShareExporter {
     static let atOnce = 2
     private static let gate = Gate(atOnce: atOnce)
 
-    private static func incomplete(_ writer: AVAssetWriter, _ output: URL) -> OneHertzError {
-        .writerFailed("\(writer.error?.localizedDescription ?? "status \(writer.status.rawValue)"); an incomplete, unplayable copy was left at \(output.path)")
+    private static func incomplete(_ writer: AVAssetWriter, _ output: URL, _ stop: Feed.Stop? = nil) -> OneHertzError {
+        let why = if case .stalled(let limit) = stop {
+            "the encoder took no frame for \(limit.components.seconds) s (\(writer.error?.localizedDescription ?? "writer status \(writer.status.rawValue)"))"
+        } else {
+            writer.error?.localizedDescription ?? "status \(writer.status.rawValue)"
+        }
+        return .writerFailed("\(why); an incomplete, unplayable copy was left at \(output.path)")
     }
 
     /// Every share copy's description says how much time away it left out, with these words.
@@ -188,8 +193,9 @@ public enum ShareExporter {
             let masterFrames = Int(length.isFinite ? length.rounded() : 0)
             marker.value = description(skippedFrames: keepAll ? nil : masterFrames - away.keptFrames(of: masterFrames)) as NSString
             writer.metadata = [marker]
-            // An input made with settings the writer refuses raises an exception that cannot
-            // be caught, so ask first.
+            // An input made with settings the writer refuses raises an Objective-C exception,
+            // so ask first. It has also raised between being asked and being used, so the
+            // input is made under `Guarded`: a failed copy, not the end of the app.
             guard writer.canApply(outputSettings: settings, forMediaType: .video) else {
                 throw OneHertzError.writerFailed("the H.264 encoder refused \(size.width)×\(size.height); it is busy, or the size is beyond it")
             }
@@ -197,7 +203,7 @@ public enum ShareExporter {
             let ticks: Int64 = 256
             let scale = CMTimeScale(Int64(framesPerSecond) * ticks)
             writer.movieTimeScale = scale
-            let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+            let input = try Guarded.run("setting up the H.264 encoder") { AVAssetWriterInput(mediaType: .video, outputSettings: settings) }
             input.mediaTimeScale = scale
             let receiver = writer.inputPixelBufferReceiver(for: input, pixelBufferAttributes: nil)
 
@@ -237,8 +243,11 @@ public enum ShareExporter {
             var written: Int64 = 0
             var reported = -1
             func write(_ frame: CVReadOnlyPixelBuffer) async throws {
+                let time = CMTime(value: written * ticks, timescale: scale)
                 do {
-                    try await receiver.append(frame, with: CMTime(value: written * ticks, timescale: scale))
+                    try await Feed.append(isWriting: { writer.status == .writing }) { try receiver.appendImmediately(frame, with: time) }
+                } catch let stop as Feed.Stop {
+                    throw incomplete(writer, output, stop)
                 } catch {
                     throw incomplete(writer, output)
                 }

@@ -14,8 +14,13 @@ public enum Retimer {
         public let seconds: Double
     }
 
-    private static func incomplete(_ writer: AVAssetWriter, _ output: URL) -> OneHertzError {
-        .writerFailed("\(writer.error?.localizedDescription ?? "status \(writer.status.rawValue)"); an incomplete, unplayable copy was left at \(output.path)")
+    private static func incomplete(_ writer: AVAssetWriter, _ output: URL, _ stop: Feed.Stop? = nil) -> OneHertzError {
+        let why = if case .stalled(let limit) = stop {
+            "the encoder took no frame for \(limit.components.seconds) s (\(writer.error?.localizedDescription ?? "writer status \(writer.status.rawValue)"))"
+        } else {
+            writer.error?.localizedDescription ?? "status \(writer.status.rawValue)"
+        }
+        return .writerFailed("\(why); an incomplete, unplayable copy was left at \(output.path)")
     }
 
     /// Fails if anything already exists at `output`.
@@ -40,7 +45,7 @@ public enum Retimer {
             let scale = CMTimeScale(Int64(framesPerSecond) * ticks)
             let writer = try AVAssetWriter(outputURL: output, fileType: .mov)
             writer.movieTimeScale = scale
-            let input = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: format)
+            let input = try Guarded.run("setting up the playback copy") { AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: format) }
             input.mediaTimeScale = scale
             let fullRate = AVMutableMetadataItem()
             fullRate.identifier = .quickTimeMetadataFullFrameRatePlaybackIntent
@@ -97,7 +102,9 @@ public enum Retimer {
                 rebuilt.sampleProperties.attachments = source.attachments
                 let retimed = CMReadySampleBuffer(rebuilt)
                 do {
-                    try await receiver.append(retimed)
+                    try await Feed.append(isWriting: { writer.status == .writing }) { try receiver.appendImmediately(retimed) }
+                } catch let stop as Feed.Stop {
+                    throw incomplete(writer, output, stop)
                 } catch {
                     throw incomplete(writer, output)
                 }

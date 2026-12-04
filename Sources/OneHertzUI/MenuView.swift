@@ -6,9 +6,11 @@ import SwiftUI
 /// `MenuPanel`, which a tool can also draw with made-up values.
 package struct MenuView: View {
     private let model: RecorderModel
+    private let host: MenuPanel.Host
 
-    package init(model: RecorderModel = .shared) {
+    package init(model: RecorderModel = .shared, host: MenuPanel.Host = .menu) {
         self.model = model
+        self.host = host
     }
 
     package var body: some View {
@@ -25,8 +27,17 @@ package struct MenuView: View {
             primary: model.primaryCopy,
             exporting: { model.exporting($0) },
             update: model.updateState,
-            settings: model.settings,
-            actions: actions)
+            settings: settings,
+            actions: actions,
+            host: host,
+            apps: model.appTotals)
+    }
+
+    /// The model's settings, with the overview open or closed as this host last left it.
+    private var settings: MenuSettings {
+        var settings = model.settings
+        settings.showsOverview = host == .menu ? model.overviewOpenInMenu : model.overviewOpenInWindow
+        return settings
     }
 
     private var capture: CaptureState {
@@ -52,6 +63,11 @@ package struct MenuView: View {
         actions.reveal = { model.reveal($0) }
         actions.appear = { model.want($0) }
         actions.openFolder = { model.openFolder() }
+        actions.openWindow = { model.showWindow() }
+        actions.wantOverview = { model.readAppTotals() }
+        actions.setShowsOverview = { open in
+            if host == .menu { model.overviewOpenInMenu = open } else { model.overviewOpenInWindow = open }
+        }
         actions.quit = { NSApplication.shared.terminate(nil) }
         actions.openScreenRecordingSettings = { model.openScreenRecordingSettings() }
         actions.dismissNotice = { model.dismissNotice() }
@@ -61,6 +77,7 @@ package struct MenuView: View {
         actions.setAppearance = { model.appearance = $0 }
         actions.setLogsWindowTitles = { model.logsWindowTitles = $0 }
         actions.setLayout = { model.clipLayout = $0 }
+        actions.setSort = { model.clipSort = $0 }
         actions.update = model.updateActions
         return actions
     }
@@ -76,6 +93,8 @@ package struct MenuActions {
     /// A clip came into view: its picture and context are read then, not for the whole library.
     package var appear: @MainActor (Recording) -> Void = { _ in }
     package var openFolder: @MainActor () -> Void = {}
+    /// Opens the same controls in a window that can be moved, resized and kept open.
+    package var openWindow: @MainActor () -> Void = {}
     package var quit: @MainActor () -> Void = {}
     package var openScreenRecordingSettings: @MainActor () -> Void = {}
     package var dismissNotice: @MainActor () -> Void = {}
@@ -85,6 +104,11 @@ package struct MenuActions {
     package var setAppearance: @MainActor (AppearanceChoice) -> Void = { _ in }
     package var setLogsWindowTitles: @MainActor (Bool) -> Void = { _ in }
     package var setLayout: @MainActor (ClipLayout) -> Void = { _ in }
+    package var setSort: @MainActor (ClipSort) -> Void = { _ in }
+    /// The overview's details came into view: the per-app totals are read then.
+    package var wantOverview: @MainActor () -> Void = {}
+    /// Opens or closes the overview's details above the clips.
+    package var setShowsOverview: @MainActor (Bool) -> Void = { _ in }
     package var update = UpdateActions()
 
     package init() {}
@@ -106,6 +130,12 @@ package struct MenuPanel: View {
     package static let height: CGFloat = 470
     static let captureWidth: CGFloat = 232
 
+    /// Where the panel is shown. Under the menu-bar item it has one size and a button that
+    /// opens the window; in the window it is at least that size and grows with the window.
+    package enum Host: Sendable {
+        case menu, window
+    }
+
     let capture: CaptureState
     let preview: CGImage?
     let notice: RecorderModel.Notice?
@@ -120,6 +150,12 @@ package struct MenuPanel: View {
     let hovered: Recording.ID?
     /// Where the left pane starts: a tool can draw Preferences.
     let startsInPreferences: Bool
+    let host: Host
+    /// Per-app time across the library, for the overview; nil until read.
+    let apps: [SessionContext.App]?
+    /// The moment "today" is counted from, and the calendar: a tool can fix both.
+    let now: Date
+    let calendar: Calendar
     @State private var showsPreferences: Bool
 
     package init(
@@ -134,8 +170,16 @@ package struct MenuPanel: View {
         settings: MenuSettings,
         actions: MenuActions = MenuActions(),
         hovered: Recording.ID? = nil,
-        showsPreferences: Bool = false
+        showsPreferences: Bool = false,
+        host: Host = .menu,
+        apps: [SessionContext.App]? = nil,
+        now: Date = Date(),
+        calendar: Calendar = .current
     ) {
+        self.host = host
+        self.apps = apps
+        self.now = now
+        self.calendar = calendar
         self.capture = capture
         self.preview = preview
         self.notice = notice
@@ -158,7 +202,8 @@ package struct MenuPanel: View {
                     PreferencesPane(update: update, settings: settings, actions: actions) { showsPreferences = false }
                 } else {
                     CapturePane(
-                        state: capture, preview: preview, update: update, settings: settings, actions: actions
+                        state: capture, preview: preview, update: update, settings: settings, actions: actions,
+                        opensWindow: host == .menu
                     ) { showsPreferences = true }
                 }
             }
@@ -168,10 +213,13 @@ package struct MenuPanel: View {
             .background(Palette.pane)
             Rectangle().fill(Palette.line).frame(width: 1)
             ClipsPane(
-                notice: notice, clips: clips, layout: settings.layout, actions: actions,
-                hovered: hovered, summary: recordings.isEmpty ? nil : summary)
+                notice: notice, sections: sections, layout: settings.layout, sort: settings.sort, actions: actions,
+                hovered: hovered, summary: recordings.isEmpty ? nil : summary,
+                overview: (stats, apps, calendar), showsOverview: settings.showsOverview)
         }
-        .frame(width: Self.width, height: Self.height)
+        .frame(
+            minWidth: Self.width, idealWidth: Self.width, maxWidth: host == .menu ? Self.width : .infinity,
+            minHeight: Self.height, idealHeight: Self.height, maxHeight: host == .menu ? Self.height : .infinity)
         // The menu-bar panel (MenuBarExtra, window style) is clear glass on macOS 27: without
         // a fill of its own, whatever is behind it shows through the panel and its text, about
         // half in light mode and nearly all in dark. `containerBackground(for: .window)` does
@@ -181,8 +229,15 @@ package struct MenuPanel: View {
     }
 
     private var clips: [Clip] {
-        recordings.map { Clip(recording: $0, details: details($0), export: exporting($0), primary: primary) }
+        settings.sort.sorted(recordings).map { Clip(recording: $0, details: details($0), export: exporting($0), primary: primary) }
     }
+
+    /// The clips under their day headings, or as one flat list when sorted by length or size.
+    package var sections: [ClipSection] {
+        ClipSection.sections(clips, sort: settings.sort, now: now, calendar: calendar)
+    }
+
+    package var stats: UsageStats { UsageStats(recordings: recordings, now: now, calendar: calendar) }
 
     /// "9 clips · 1.05 GB": how many, and the masters' total size.
     package var summary: String {
@@ -195,26 +250,38 @@ package struct MenuPanel: View {
         var lines = ["== left pane"]
         lines += startsInPreferences
             ? PreferencesPane.labels(update: update, settings: settings)
-            : CapturePane.labels(state: capture, update: update, settings: settings, preview: preview != nil)
-        lines += ["== right pane", ClipsPane.headerLabel(layout: settings.layout, summary: recordings.isEmpty ? nil : summary)]
+            : CapturePane.labels(state: capture, update: update, settings: settings, preview: preview != nil, opensWindow: host == .menu)
+        lines += ["== right pane", ClipsPane.headerLabel(layout: settings.layout, sort: settings.sort, summary: recordings.isEmpty ? nil : summary)]
         if let notice { lines += ["notice: \(notice.text)"] }
-        if recordings.isEmpty { lines += ClipsPane.emptyLabels }
-        for clip in clips { lines += clip.labels }
+        if recordings.isEmpty { return lines + ClipsPane.emptyLabels }
+        lines += OverviewStrip.labels(stats: stats, apps: apps, calendar: calendar, isOpen: settings.showsOverview)
+        for section in sections { lines += section.labels }
         return lines
     }
 }
 
-/// The right pane: the clips header (grid or list, Finder), a notice when there is one,
-/// and the clips.
+/// The right pane: the clips header (grid or list, sort, Finder), a notice when there is
+/// one, then the overview strip and the clips under their day headings, in one scroll.
 struct ClipsPane: View {
     let notice: RecorderModel.Notice?
-    let clips: [Clip]
+    let sections: [ClipSection]
     let layout: ClipLayout
+    let sort: ClipSort
     let actions: MenuActions
     let hovered: Recording.ID?
     let summary: String?
+    /// The numbers for the strip above the clips.
+    let overview: (stats: UsageStats, apps: [SessionContext.App]?, calendar: Calendar)
+    let showsOverview: Bool
+    /// The days whose short clips the person has opened out.
+    @State private var unfolded: Set<Date> = []
+
+    static let sortHelp = "Sort the clips"
+    static let overviewHelp = "Overview: time of day and the apps in front"
 
     static let title = "Clips"
+    static let cardMinimum: CGFloat = 150
+    static let cardMaximum: CGFloat = 240
     static let finderTitle = "Finder"
     static let finderHelp = "Open the recordings folder in Finder"
 
@@ -228,24 +295,32 @@ struct ClipsPane: View {
                 NoticeCard(notice: notice, actions: actions)
                     .padding([.horizontal, .top], 10)
             }
-            if clips.isEmpty {
+            if sections.isEmpty {
                 empty
             } else {
                 ScrollView {
-                    Group {
-                        switch layout {
-                        case .grid:
-                            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                                ForEach(clips, id: \.recording.id) { clip in
-                                    ClipCard(clip: clip, actions: actions(for: clip), hovering: clip.recording.id == hovered)
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        OverviewStrip(
+                            stats: overview.stats, apps: overview.apps, calendar: overview.calendar, isOpen: showsOverview,
+                            toggle: { actions.setShowsOverview(!showsOverview) }, want: actions.wantOverview)
+                        ForEach(sections) { section in
+                            if let title = section.title {
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    Text(title).font(.callout.weight(.semibold))
+                                    Text(section.total ?? "")
+                                        .font(.caption)
+                                        .monospacedDigit()
+                                        .foregroundStyle(.secondary)
                                 }
+                                .padding(.horizontal, 2)
+                                .padding(.top, 14)
+                                .padding(.bottom, 6)
+                                .accessibilityElement(children: .combine)
+                                .accessibilityAddTraits(.isHeader)
+                            } else {
+                                Color.clear.frame(height: 10)
                             }
-                        case .list:
-                            LazyVStack(spacing: 2) {
-                                ForEach(clips, id: \.recording.id) { clip in
-                                    ClipRow(clip: clip, actions: actions(for: clip), hovering: clip.recording.id == hovered)
-                                }
-                            }
+                            clips(in: section)
                         }
                     }
                     .padding(10)
@@ -253,6 +328,54 @@ struct ClipsPane: View {
                 .scrollIndicators(.automatic)
             }
         }
+    }
+
+    @ViewBuilder
+    private func clips(in section: ClipSection) -> some View {
+        let isUnfolded = section.day.map(unfolded.contains) ?? false
+        let shown = section.shown(unfolded: isUnfolded)
+        let grouped = section.day != nil
+        VStack(spacing: layout == .grid ? 8 : 2) {
+            switch layout {
+            case .grid:
+                // Two columns at the panel's own width, more as the window widens.
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: Self.cardMinimum, maximum: Self.cardMaximum), spacing: 8, alignment: .top)], alignment: .leading, spacing: 8) {
+                    ForEach(shown, id: \.recording.id) { clip in
+                        ClipCard(clip: clip, actions: actions(for: clip), grouped: grouped, hovering: clip.recording.id == hovered)
+                    }
+                }
+            case .list:
+                LazyVStack(spacing: 2) {
+                    ForEach(shown, id: \.recording.id) { clip in
+                        ClipRow(clip: clip, actions: actions(for: clip), grouped: grouped, hovering: clip.recording.id == hovered)
+                    }
+                }
+            }
+            // A slim row under the day's clips, so a lone tile never takes a card's room.
+            if !section.folded.isEmpty { fold(section, isUnfolded) }
+        }
+    }
+
+    /// The row that stands for a day's short clips, and puts them back when they are out.
+    private func fold(_ section: ClipSection, _ isUnfolded: Bool) -> some View {
+        Button {
+            guard let day = section.day else { return }
+            unfolded = isUnfolded ? unfolded.subtracting([day]) : unfolded.union([day])
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: isUnfolded ? "chevron.up" : "square.stack")
+                Text(isUnfolded ? "Hide \(section.foldTitle)" : section.foldTitle)
+                    .lineLimit(1)
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+            .frame(height: 28)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.well.opacity(0.6)))
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help(isUnfolded ? ClipSection.hideHelp : ClipSection.showHelp)
     }
 
     private func actions(for clip: Clip) -> ClipActions {
@@ -268,7 +391,40 @@ struct ClipsPane: View {
                 .font(.subheadline.weight(.semibold))
                 .tracking(0.6)
                 .foregroundStyle(.secondary)
+            Button {
+                actions.setShowsOverview(!showsOverview)
+            } label: {
+                Image(systemName: "chart.bar.xaxis")
+                    .font(.caption.weight(.semibold))
+                    .frame(width: 24, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(showsOverview ? Palette.length : Color.secondary)
+            .keyboardShortcut("i", modifiers: .command)
+            .help(showsOverview ? OverviewStrip.closeHelp : Self.overviewHelp)
+            .accessibilityLabel(OverviewStrip.title)
+            .accessibilityAddTraits(showsOverview ? .isSelected : [])
             LayoutSwitch(layout: layout, choose: actions.setLayout)
+            Menu {
+                Picker(Self.sortHelp, selection: Binding(get: { sort }, set: { actions.setSort($0) })) {
+                    ForEach(ClipSort.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } label: {
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.caption.weight(.semibold))
+                    .frame(width: 24, height: 20)
+                    .contentShape(Rectangle())
+                    .accessibilityLabel(Self.sortHelp)
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .foregroundStyle(sort == .newest ? Color.secondary : Palette.length)
+            .help("\(Self.sortHelp): \(sort.title)")
             if let summary {
                 Text(summary)
                     .font(.caption)
@@ -308,8 +464,8 @@ struct ClipsPane: View {
     static let emptyText = "Press Record. Each recording shows up here, with a picture and the apps you used."
     static var emptyLabels: [String] { ["empty: \(emptyTitle) / \(emptyText)"] }
 
-    static func headerLabel(layout: ClipLayout, summary: String?) -> String {
-        "header: \(title.uppercased()) [\(layout == .grid ? "grid" : "list")] \(summary ?? ""); button: \(finderTitle) (help: \(finderHelp))"
+    static func headerLabel(layout: ClipLayout, sort: ClipSort = .newest, summary: String?) -> String {
+        "header: \(title.uppercased()); button: Overview (⌘I, help: \(overviewHelp)); [\(layout == .grid ? "grid" : "list")] sort menu: \(ClipSort.allCases.map { $0 == sort ? "[\($0.title)]" : $0.title }.joined(separator: ", ")); \(summary ?? ""); button: \(finderTitle) (help: \(finderHelp))"
     }
 }
 
@@ -392,5 +548,25 @@ enum Format {
 
     static func day(_ date: Date) -> String {
         date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+    }
+
+    /// "10:47 AM"
+    static func time(_ date: Date) -> String {
+        date.formatted(.dateTime.hour().minute())
+    }
+
+    /// How long something ran, at a glance: "16 s" under a minute, then "22 min", "1 h 5 min".
+    static func length(_ seconds: TimeInterval) -> String {
+        seconds < 59.5 ? "\(max(1, Int(seconds.rounded()))) s" : UsageStats.duration(seconds)
+    }
+
+    /// "Today", "Yesterday", "Wed, Dec 2", and the year when it is not this one.
+    static func dayTitle(_ day: Date, now: Date, calendar: Calendar) -> String {
+        if calendar.isDate(day, inSameDayAs: now) { return "Today" }
+        if let before = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(day, inSameDayAs: before) { return "Yesterday" }
+        var style = Date.FormatStyle.dateTime.weekday(.abbreviated).month(.abbreviated).day()
+        if calendar.component(.year, from: day) != calendar.component(.year, from: now) { style = style.year() }
+        style.timeZone = calendar.timeZone
+        return day.formatted(style)
     }
 }

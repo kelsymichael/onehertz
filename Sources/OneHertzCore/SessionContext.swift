@@ -9,6 +9,12 @@ public struct SessionContext: Sendable, Equatable {
         public var name: String
         public var bundleID: String?
         public var seconds: Int
+
+        public init(name: String, bundleID: String? = nil, seconds: Int) {
+            self.name = name
+            self.bundleID = bundleID
+            self.seconds = seconds
+        }
     }
 
     public struct Window: Sendable, Equatable {
@@ -33,6 +39,13 @@ public struct SessionContext: Sendable, Equatable {
 
     /// Bundle ids of OneHertz itself, the dev build and the release.
     static let ownApp = "design.kelsy.onehertz"
+
+    /// From sums already made, such as several recordings' apps put together.
+    public init(apps: [App], windows: [Window], seconds: Int) {
+        self.apps = apps
+        self.windows = windows
+        self.seconds = seconds
+    }
 
     /// Reads `folder.context`. Nil when the file is missing. Skips lines that do not decode
     /// (a trailing partial line of a recording in progress). With `away`, the frames in its

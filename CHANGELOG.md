@@ -6,6 +6,57 @@ the source but not yet in a download are listed under Unreleased.
 
 ## Unreleased
 
+## 0.7.0 (alpha), 2026-12-04
+
+- **An overview of what you have recorded, above the clips.** A strip at the top of the
+  clips shows today, the last 7 days, your streak of days in a row and a bar for each of
+  the last 14 days. Click it, or the chart button in the header (⌘I), and it opens in place
+  with the total recorded and how much of it you were there for, the average and longest
+  clip, the hours of the day you record in, and the apps that were in front the longest.
+  The window and the menu-bar panel each remember whether it is open. It is worked out on
+  this Mac from your recordings' own logs and shows app names only.
+- **Clips by day.** Sorted by date, the clips sit under **Today**, **Yesterday** and the
+  days before, each with how much was recorded that day. Several clips of under a minute
+  on one day fold into a single row you can open.
+- **Clips that read at a glance.** A clip now leads with what was on screen, and its
+  picture carries one thing: how long the recording ran (**22 min**, not the seconds its
+  copy plays). The line under it gives the time, then small tags: an orange **not closed**
+  for a recording that was cut off, and a blue one for each copy it already has (**60×**,
+  **120×**, **Full**). The share menu ticks the same copies: a ticked item plays at once,
+  the others are made first. Size and the copy's length are in the tooltip, and the list
+  still shows the size.
+- **Sort the clips.** The arrows beside the grid and list buttons sort by newest, oldest,
+  longest or largest. A recording in progress stays on top, and the order is kept.
+- **Open the window when you want it.** The menu-bar panel has a window button at the
+  top (⌘O) that opens OneHertz in a window you can move and keep open. The window still
+  opens at launch, when you open OneHertz again from Finder or Spotlight, and when
+  something needs a look.
+- **The window resizes.** Drag it larger and the clips take the room, in more columns. Its
+  size and place are kept. The panel under the menu-bar item stays the size it was.
+- **OneHertz no longer quits in the middle of a recording.** On macOS 27.2 the system
+  could fail while drawing the menu-bar item's time, and that ended the app with the movie
+  still open. It happened only while recording, because that is when the item is redrawn
+  every second. OneHertz now catches that failure: the item shows its dot without the time
+  for a second, and the recording goes on.
+- **OneHertz tells you when a recording stops by itself.** A notification with a sound
+  says so when a recording is cut short (the display went away, the disk filled, no frame
+  was saved for 30 seconds). The same notification still arrives, within about half a
+  minute, if OneHertz itself crashes, hangs or is force-quit while recording: macOS holds
+  it ready and OneHertz only keeps it back while frames are being saved. The next time
+  OneHertz opens it says when that recording ends. macOS asks once whether OneHertz may
+  show notifications; say yes, or OneHertz cannot warn you.
+- **A recording that was not closed gets its length back.** If OneHertz quits or the Mac
+  loses power mid-recording, everything up to the last few seconds is in the movie.
+  Such a clip used to say "Not closed cleanly, so it has no length yet". It now shows its
+  length and plays like any other. `hz recover <folder>` writes the missing summary.
+- **Making a copy can no longer end the app** when the system refuses the encoder at the
+  last moment; the copy fails with a message instead.
+- **Making a copy can no longer wait for ever.** Now and then the system never answered
+  when a copy handed it the next frame, and the copy sat there with no error. A copy now
+  stops after 30 seconds without a frame taken and says why; make it again from the menu.
+- **Quit waits at most 30 seconds.** Quitting while a copy was being made could wait for
+  the whole copy.
+
 ## 0.6.0 (alpha), 2026-12-01
 
 - **A two-pane window.** On the left: the app's state, a picture of what is being

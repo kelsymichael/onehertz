@@ -8,6 +8,9 @@ public enum OneHertzError: LocalizedError, Equatable {
     case noVideoTrack(String)
     case invalidFrameRate(Int)
     case invalidShareSettings(String)
+    /// An Objective-C exception caught by `Guarded`: what was being done, and the exception.
+    case raised(String, String)
+    case notRecoverable(String)
 
     public var errorDescription: String? {
         switch self {
@@ -25,6 +28,10 @@ public enum OneHertzError: LocalizedError, Equatable {
             "\(fps) is not a usable playback rate. Use a whole number from 1 to 240."
         case .invalidShareSettings(let reason):
             "A share copy cannot be made: \(reason)"
+        case .raised(let what, let exception):
+            "macOS raised an exception while \(what): \(exception)"
+        case .notRecoverable(let reason):
+            "The recording cannot be recovered: \(reason)"
         }
     }
 }

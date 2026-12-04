@@ -40,8 +40,22 @@ package struct Clip {
     package static let revealHelp = "Show in Finder"
     package static let playTitle = "Play"
 
+    /// The day and time it started: "Dec 4 at 10:47 AM". VoiceOver reads it, and a flat list shows it.
     package var title: String {
         recording.created.map(Format.day) ?? recording.name
+    }
+
+    /// The bold line: what was on screen ("Figma · Menubar UI"), the one thing that tells
+    /// clips apart at a glance. Before it is read, or without a context log, a plain word.
+    package var headline: String {
+        details.context ?? (recording.isInProgress ? "Recording now" : "Clip")
+    }
+
+    /// How long the recording ran: "22 min", or "16 s" under a minute. Nil while recording
+    /// or for a recording that was not closed cleanly.
+    package var recordedLength: String? {
+        guard !recording.isInProgress, let seconds = recording.summary?.seconds else { return nil }
+        return Format.length(seconds)
     }
 
     /// How long the play button's copy plays: "37 s". Nil while recording or for a
@@ -53,13 +67,62 @@ package struct Clip {
 
     package var size: String { Format.size(recording.bytes) }
 
-    /// The line under the title: what was on screen, or what the clip is doing.
-    package var subtitle: String {
-        if recording.isInProgress { return "Recording now" }
+    /// What the clip is doing right now, if anything.
+    package var state: String? {
+        if recording.isInProgress { return details.context == nil ? nil : "recording now" }
         if let export, case .share = export.kind { return "Making a copy… \(Int(export.fraction * 100))%" }
-        if let context = details.context { return context }
-        if recording.summary == nil { return "Not closed cleanly" }
-        return "Recorded \(Format.clock(recording.summary?.seconds ?? 0))"
+        return nil
+    }
+
+    /// A small label beside the time: a warning, or a copy that already exists.
+    package struct Tag: Equatable {
+        package enum Kind { case warning, copy }
+        package var text: String
+        package var kind: Kind
+        package var help: String
+    }
+
+    package static let notClosedHelp = "Not closed cleanly: OneHertz quit or was stopped while recording, and the last few seconds were not saved."
+    package static let cutShortHelp = "The recording stopped by itself before you stopped it."
+
+    /// "not closed" for a recording that was cut off, then one tag for each copy that exists.
+    package var tags: [Tag] {
+        var tags: [Tag] = []
+        if !recording.isInProgress {
+            if recording.summary == nil || recording.summary?.interruption == Recovery.interruption {
+                tags.append(Tag(text: "not closed", kind: .warning, help: Self.notClosedHelp))
+            } else if let reason = recording.summary?.interruption {
+                tags.append(Tag(text: "cut short", kind: .warning, help: "\(Self.cutShortHelp) \(reason)"))
+            }
+        }
+        return tags + made.map { Tag(text: $0, kind: .copy, help: $0 == "Full" ? "A full-size copy exists" : "A small copy at \($0) exists") }
+    }
+
+    /// The tags where there is no room for all of them: warnings, then the copies as one count.
+    package var compactTags: [Tag] {
+        let copies = tags.filter { $0.kind == .copy }
+        guard copies.count > 1 else { return tags }
+        return tags.filter { $0.kind == .warning } + [Tag(text: "\(copies.count) copies", kind: .copy, help: madeHelp ?? "")]
+    }
+
+    /// The text under the headline: when it started (the time alone under a day's heading)
+    /// and what it is doing. The tags follow it.
+    package func detail(grouped: Bool) -> String {
+        let when = grouped ? recording.created.map { Format.time($0) } ?? recording.name : title
+        return [when, state].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// The whole line as a person reads it: "10:47 AM · [not closed] [60×]".
+    package func detailLabel(grouped: Bool) -> String {
+        ([detail(grouped: grouped)] + (tags.isEmpty ? [] : [tags.map { "[\($0.text)]" }.joined(separator: " ")])).joined(separator: " · ")
+    }
+
+    /// Under a minute, closed cleanly, no copy made: most likely a test. A day with several
+    /// of these folds them into one row.
+    package var isBrief: Bool {
+        guard !recording.isInProgress, export == nil, recording.playable.isEmpty,
+              let summary = recording.summary, summary.interruption == nil else { return false }
+        return summary.seconds < ClipSection.briefSeconds
     }
 
     /// The menu behind the share button. A recording that was not closed cleanly has no
@@ -69,6 +132,23 @@ package struct Clip {
     }
 
     package var canPlay: Bool { !recording.isInProgress && export == nil }
+
+    /// The copies already made of this recording, as short marks: "60×", "120×" for the
+    /// small ones by speed, "Full" when a full-size copy exists.
+    package var made: [String] {
+        let speeds = ShareExporter.Speed.allCases.filter { speed in
+            recording.playable.contains { if case .share(speed, _) = $0 { true } else { false } }
+        }
+        let full = recording.playable.contains { if case .original = $0 { true } else { false } }
+        return speeds.map { "\($0.rawValue)×" } + (full ? ["Full"] : [])
+    }
+
+    /// "Copies made: 60×, 120×", for a tooltip and VoiceOver. Nil when there are none.
+    package var madeHelp: String? {
+        made.isEmpty ? nil : "Copies made: \(made.joined(separator: ", "))"
+    }
+
+    package func isMade(_ kind: RecordingLibrary.Copy.Kind) -> Bool { recording.playable.contains(kind) }
 
     package func help(for kind: RecordingLibrary.Copy.Kind) -> String {
         let made = recording.playable.contains(kind)
@@ -85,27 +165,30 @@ package struct Clip {
         if recording.isInProgress { return "Still recording · \(size)" }
         guard let summary = recording.summary, let playLength else { return "Not closed cleanly, so it has no length yet · \(size)" }
         guard case .share(let speed, _) = primary else {
-            return "Recorded for \(Format.clock(summary.seconds)). The full-size copy plays in \(playLength)."
+            return "\(title). Recorded for \(Format.clock(summary.seconds)), \(size). The full-size copy plays in \(playLength)."
         }
         let skipped = recording.away?.skippedFrames ?? 0
         let away = skipped > 0 ? ", leaving out \(RecordingLibrary.lengthLabel(seconds: Double(skipped))) away" : ""
-        return "Recorded for \(Format.clock(summary.seconds)). The \(speed.rawValue)× copy plays in \(playLength)\(away)."
+        let cut = summary.interruption == Recovery.interruption ? " Not closed cleanly: the last few seconds were not saved." : ""
+        let copies = madeHelp.map { " \($0)." } ?? ""
+        return "\(title). Recorded for \(Format.clock(summary.seconds)), \(size). The \(speed.rawValue)× copy plays in \(playLength)\(away).\(cut)\(copies)"
     }
 
     /// The clip as a person reads it, its menus included.
-    package var labels: [String] {
-        var lines = ["clip: \(title)", "  \(playLength.map { "\($0) video · " } ?? "")\(size) · \(subtitle)"]
+    package func labels(grouped: Bool = false) -> [String] {
+        var lines = ["clip: \(headline)", "  \(recordedLength.map { "\($0) · " } ?? "")\(detailLabel(grouped: grouped))"]
         lines.append("  help: \(lengthHelp)")
         if recording.isInProgress {
             lines.append("  picture: live preview; on hover: folder (help: \(Self.revealHelp))")
             return lines
         }
+        if !made.isEmpty { lines.append("  copies made: \(made.joined(separator: " "))") }
         lines.append("  click: \(export == nil ? "play" : "making a copy"); help: \(help(for: primary))")
         lines.append("  on hover: share menu (help: \(Self.shareHelp)), folder (help: \(Self.revealHelp))")
         for section in copyMenu.sections {
             lines.append("    \(section.title)")
             for item in section.items {
-                lines.append("      \(item.title)  (help: \(help(for: item.kind)))")
+                lines.append("      \(isMade(item.kind) ? "✓ " : "")\(item.title)  (help: \(help(for: item.kind)))")
             }
         }
         lines.append("  right-click: \(Self.playTitle), the share items, \(Self.revealHelp)")
@@ -120,16 +203,19 @@ struct ClipActions {
     let appear: @MainActor () -> Void
 }
 
-/// A clip in the grid: its picture with the copy's length and the size, the day it was
-/// recorded and what was on screen. Click to play; under the pointer, share and folder.
+/// A clip in the grid: its picture with how long it ran, what was on screen, and when.
+/// Click to play; under the pointer, share and folder. Size and copy lengths are in the help.
 struct ClipCard: View {
     let clip: Clip
     let actions: ClipActions
+    /// Under a day's heading the second line gives the time alone.
+    let grouped: Bool
     @State private var isHovering: Bool
 
-    init(clip: Clip, actions: ClipActions, hovering: Bool = false) {
+    init(clip: Clip, actions: ClipActions, grouped: Bool = false, hovering: Bool = false) {
         self.clip = clip
         self.actions = actions
+        self.grouped = grouped
         _isHovering = State(initialValue: hovering)
     }
 
@@ -137,17 +223,20 @@ struct ClipCard: View {
         VStack(alignment: .leading, spacing: 0) {
             picture
             VStack(alignment: .leading, spacing: 1) {
-                Text(clip.title)
+                Text(clip.headline)
                     .font(.callout.weight(.semibold))
                     .lineLimit(1)
-                Text(clip.subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
                     .truncationMode(.tail)
+                // The time is never squeezed: a narrow card counts the copies instead of naming them.
+                ViewThatFits(in: .horizontal) {
+                    detailLine(clip.tags)
+                    detailLine(clip.compactTags)
+                    detailLine([])
+                }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Palette.card))
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -161,81 +250,97 @@ struct ClipCard: View {
         .contextMenu { ClipMenus.context(clip, actions) }
         .help(clip.lengthHelp)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(clip.title), \(clip.subtitle)")
+        .accessibilityLabel("\(clip.headline), \(clip.title)")
         .accessibilityAction(named: Clip.playTitle) { if clip.canPlay { actions.play(clip.primary) } }
         .accessibilityAction(named: Clip.revealHelp) { actions.reveal() }
     }
 
+    private func detailLine(_ tags: [Clip.Tag]) -> some View {
+        HStack(spacing: 5) {
+            Text(clip.detail(grouped: grouped))
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
+            ClipTags(tags: tags)
+        }
+    }
+
     private var picture: some View {
-        ZStack {
-            ClipPicture(image: clip.details.picture)
-            // The dimming and the play mark sit under the badges and buttons and take no
+        // The frame comes first and everything is laid over it. A picture that fills is
+        // larger than the frame, and badges placed with it were pushed past the edges and cut off.
+        Color.clear
+            .frame(height: ClipCard.pictureHeight)
+            .overlay { ClipPicture(image: clip.details.picture) }
+            .clipped()
+            // The dimming and the play mark sit under the badge and buttons and take no
             // clicks, so Share and Show in Finder stay clickable, a copy in progress included.
-            Group {
-                if let export = clip.export {
-                    Color.black.opacity(0.45)
-                    ProgressView(value: export.fraction)
-                        .progressViewStyle(.circular)
-                        .controlSize(.small)
-                        .tint(.white)
-                        .accessibilityLabel("Making a copy")
-                } else if isHovering, clip.canPlay {
-                    Color.black.opacity(0.3)
-                    Image(systemName: "play.fill")
-                        .font(.callout.weight(.bold))
-                        .foregroundStyle(.black)
-                        .frame(width: 30, height: 30)
-                        .background(Circle().fill(.white))
-                        .shadow(color: .black.opacity(0.3), radius: 3)
-                }
-            }
-            .allowsHitTesting(false)
-            VStack {
-                HStack(alignment: .top) {
-                    if clip.recording.isInProgress {
-                        Pill {
-                            HStack(spacing: 4) {
-                                Circle().fill(.red).frame(width: 6, height: 6)
-                                Text("Live")
-                            }
-                        }
-                    } else if let length = clip.playLength {
-                        Pill { Text(length).foregroundStyle(Palette.lengthOnPicture) }
+            .overlay {
+                ZStack {
+                    if let export = clip.export {
+                        Color.black.opacity(0.45)
+                        ProgressView(value: export.fraction)
+                            .progressViewStyle(.circular)
+                            .controlSize(.small)
+                            .tint(.white)
+                            .accessibilityLabel("Making a copy")
+                    } else if isHovering, clip.canPlay {
+                        Color.black.opacity(0.3)
+                        Image(systemName: "play.fill")
+                            .font(.callout.weight(.bold))
+                            .foregroundStyle(.black)
+                            .frame(width: 30, height: 30)
+                            .background(Circle().fill(.white))
+                            .shadow(color: .black.opacity(0.3), radius: 3)
                     }
-                    Spacer()
-                    Pill { Text(clip.size).foregroundStyle(.white.opacity(0.85)) }
                 }
                 .allowsHitTesting(false)
-                Spacer()
-                if isHovering {
-                    HStack {
-                        Spacer()
-                        ClipMenus.buttons(clip, actions)
+            }
+            // One thing rests on the picture: how long it ran, bottom right. The buttons
+            // come in at the top only under the pointer.
+            .overlay(alignment: .topLeading) {
+                if clip.recording.isInProgress {
+                    Pill {
+                        HStack(spacing: 4) {
+                            Circle().fill(.red).frame(width: 6, height: 6)
+                            Text("Live")
+                        }
                     }
+                    .padding(6)
+                    .allowsHitTesting(false)
                 }
             }
-            .padding(6)
-        }
-        .frame(height: ClipCard.pictureHeight)
-        .clipped()
-        .environment(\.colorScheme, .dark)
+            .overlay(alignment: .topTrailing) {
+                if isHovering { ClipMenus.buttons(clip, actions).padding(6) }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if let length = clip.recordedLength {
+                    Pill { Text(length).font(.caption.weight(.semibold).monospacedDigit()) }
+                        .padding(6)
+                        .allowsHitTesting(false)
+                }
+            }
+            .environment(\.colorScheme, .dark)
     }
 
     static let pictureHeight: CGFloat = 86
 }
 
-/// A clip in the list: a small picture, the day and what was on screen with the size, and
-/// the copy's length; under the pointer the length gives way to share and folder.
+/// A clip in the list: a small picture, what was on screen, when and its size, and how long
+/// it ran; under the pointer the length gives way to share and folder.
 struct ClipRow: View {
     let clip: Clip
     let actions: ClipActions
+    let grouped: Bool
     @State private var isHovering: Bool
 
     static let height: CGFloat = 48
 
-    init(clip: Clip, actions: ClipActions, hovering: Bool = false) {
+    init(clip: Clip, actions: ClipActions, grouped: Bool = false, hovering: Bool = false) {
         self.clip = clip
         self.actions = actions
+        self.grouped = grouped
         _isHovering = State(initialValue: hovering)
     }
 
@@ -263,20 +368,25 @@ struct ClipRow: View {
             .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Palette.edge))
             .environment(\.colorScheme, .dark)
             VStack(alignment: .leading, spacing: 1) {
-                Text(clip.title)
+                Text(clip.headline)
                     .font(.callout.weight(.semibold))
                     .lineLimit(1)
-                Text("\(clip.subtitle) · \(clip.size)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    Text("\(clip.detail(grouped: grouped)) · \(clip.size)")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    ClipTags(tags: clip.tags)
+                }
             }
             Spacer(minLength: 6)
             ZStack(alignment: .trailing) {
-                if let length = clip.playLength {
+                if let length = clip.recordedLength {
                     Text(length)
-                        .font(.subheadline.weight(.medium).monospaced())
-                        .foregroundStyle(Palette.length)
+                        .font(.subheadline.weight(.medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
                         .opacity(isHovering ? 0 : 1)
                 }
                 ClipMenus.buttons(clip, actions)
@@ -296,7 +406,7 @@ struct ClipRow: View {
         .contextMenu { ClipMenus.context(clip, actions) }
         .help(clip.lengthHelp)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(clip.title), \(clip.subtitle)")
+        .accessibilityLabel("\(clip.headline), \(clip.title)")
         .accessibilityAction(named: Clip.playTitle) { if clip.canPlay { actions.play(clip.primary) } }
         .accessibilityAction(named: Clip.revealHelp) { actions.reveal() }
     }
@@ -354,8 +464,17 @@ enum ClipMenus {
         ForEach(clip.copyMenu.sections, id: \.title) { section in
             Section(section.title) {
                 ForEach(section.items, id: \.title) { item in
-                    Button(item.title) { actions.play(item.kind) }
-                        .help(clip.help(for: item.kind))
+                    // A tick marks a copy that exists: choosing it plays it, the others are made first.
+                    Button {
+                        actions.play(item.kind)
+                    } label: {
+                        if clip.isMade(item.kind) {
+                            Label(item.title, systemImage: "checkmark")
+                        } else {
+                            Text(item.title)
+                        }
+                    }
+                    .help(clip.help(for: item.kind))
                 }
             }
         }
@@ -370,6 +489,27 @@ enum ClipMenus {
             Divider()
         }
         Button(Clip.revealHelp) { actions.reveal() }
+    }
+}
+
+/// A clip's tags in a row: orange for a warning, the length's blue for a copy that exists.
+struct ClipTags: View {
+    let tags: [Clip.Tag]
+
+    var body: some View {
+        ForEach(tags, id: \.text) { tag in
+            let colour = tag.kind == .warning ? Color.orange : Palette.length
+            Text(tag.text)
+                .font(.caption2.weight(.semibold).monospacedDigit())
+                .foregroundStyle(tag.kind == .warning ? Palette.warningText : Palette.length)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(Capsule().fill(colour.opacity(0.14)))
+                .help(tag.help)
+                .accessibilityLabel(tag.help)
+        }
     }
 }
 

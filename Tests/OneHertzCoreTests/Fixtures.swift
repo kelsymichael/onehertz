@@ -86,14 +86,22 @@ enum Fixtures {
     }
 
     /// Writes a master with one frame at each of `times` (seconds) and returns its URL.
+    /// With `closed` false the master is what a quit mid-recording leaves: the fragments
+    /// that had reached the disk and no more.
     /// `picture` makes the frame at an index; without it the moving pattern of `frame` is used.
     @discardableResult
     static func master(at times: [Double], in folder: URL, profile: MasterProfile = bestProfile,
                        keyFrameInterval: Int = 60, width: Int = Fixtures.width, height: Int = Fixtures.height,
-                       picture: ((Int) -> sending CVPixelBuffer)? = nil) async throws -> URL {
+                       picture: ((Int) -> sending CVPixelBuffer)? = nil, closed: Bool = true) async throws -> URL {
         let url = folder.appendingPathComponent("master.mov")
+        // An unclosed master is a copy of a live writer's file, taken once the writer has
+        // gone quiet, and the writer is then finished in its own folder. A writer let go of
+        // unfinished keeps putting fragments on disk for a while: a test that read its file
+        // saw it change underneath, and a reader on it could wait for ever, which hung CI
+        // (research/2026-12-04/test-hang).
+        let written = closed ? url : try newFolder().appendingPathComponent("master.mov")
         try await encoders.run {
-            let writer = try MasterWriter(url: url, settings: .init(
+            let writer = try MasterWriter(url: written, settings: .init(
                 width: width, height: height, profile: profile, keyFrameInterval: keyFrameInterval))
             for (index, seconds) in times.enumerated() {
                 let time = CMTime(seconds: seconds, preferredTimescale: MasterWriter.timeScale)
@@ -108,9 +116,26 @@ enum Fixtures {
                 }
                 guard appended else { throw OneHertzError.writerFailed("fixture frame \(index) was never accepted") }
             }
+            if !closed {
+                try await settled(written).write(to: url, options: .withoutOverwriting)
+            }
             try await writer.finish()
         }
         return url
+    }
+
+    /// The bytes of a file a live writer is filling, once it has stopped growing for a
+    /// quarter of a second: the fragments flushed so far.
+    static func settled(_ url: URL) async throws -> Data {
+        func size() -> Int { (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0 }
+        var (last, still) = (-1, 0)
+        for _ in 0..<400 where still < 5 {
+            try await Task.sleep(for: .milliseconds(50))
+            still = size() == last && last > 10_000 ? still + 1 : 0
+            last = size()
+        }
+        guard still >= 5 else { throw OneHertzError.writerFailed("the fixture's file never settled (\(last) bytes)") }
+        return try Data(contentsOf: url)
     }
 
     /// Tests run side by side and nearly every one writes a master. The Mac's hardware

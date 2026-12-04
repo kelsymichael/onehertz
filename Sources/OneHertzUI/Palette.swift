@@ -26,6 +26,10 @@ enum Palette {
     static let length = adaptive(
         light: NSColor(srgbRed: 0.008, green: 0.518, blue: 0.78, alpha: 1),
         dark: NSColor(srgbRed: 0.22, green: 0.741, blue: 0.973, alpha: 1))
+    /// A warning tag's text: a dark orange on a light window, a light one on a dark window.
+    static let warningText = adaptive(
+        light: NSColor(srgbRed: 0.72, green: 0.36, blue: 0.0, alpha: 1),
+        dark: NSColor(srgbRed: 1.0, green: 0.68, blue: 0.26, alpha: 1))
     /// The same on the dark pills over a picture.
     static let lengthOnPicture = Color(red: 0.49, green: 0.827, blue: 0.988)
     /// Text on the Record button: the window's own background, so the button reads as its

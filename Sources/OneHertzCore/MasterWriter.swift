@@ -76,7 +76,7 @@ public final class MasterWriter: @unchecked Sendable {
         writer.movieFragmentInterval = CMTime(seconds: settings.fragmentSeconds, preferredTimescale: Self.timeScale)
         writer.initialMovieFragmentInterval = CMTime(value: 1, timescale: 1)
 
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: output)
+        let input = try Guarded.run("setting up the encoder") { AVAssetWriterInput(mediaType: .video, outputSettings: output) }
         input.mediaTimeScale = Self.timeScale
         receiver = writer.inputPixelBufferReceiver(for: input, pixelBufferAttributes: nil)
 

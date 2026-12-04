@@ -58,3 +58,36 @@ actor Gate {
         }
     }
 }
+
+/// Hands a frame to a movie writer without waiting for ever.
+///
+/// A writer's own `append` waits until its input is ready and has no way out: when it is
+/// never woken, the copy waits for good, with nothing on any thread and no error (CI hung
+/// this way about one run in ten: research/2026-12-04/test-hang). This asks again every
+/// few milliseconds, gives up when
+/// the writer is no longer writing, and gives up after `limit` without a frame taken.
+enum Feed {
+    /// Far longer than a healthy encoder ever keeps a frame waiting.
+    static let stallLimit: Duration = .seconds(30)
+
+    enum Stop: Error, Equatable {
+        /// The writer left the writing state: it failed, or was finished.
+        case notWriting
+        /// No frame was taken for this long.
+        case stalled(Duration)
+    }
+
+    /// `offer` hands the frame over and says whether it was taken.
+    static func append(
+        limit: Duration = stallLimit, isWriting: () -> Bool, _ offer: () throws -> Bool
+    ) async throws {
+        let clock = ContinuousClock()
+        let start = clock.now
+        while true {
+            guard isWriting() else { throw Stop.notWriting }
+            if try offer() { return }
+            if clock.now - start >= limit { throw Stop.stalled(limit) }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+    }
+}

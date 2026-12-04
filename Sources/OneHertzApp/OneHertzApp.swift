@@ -19,8 +19,10 @@ struct OneHertzApp: App {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    /// The same controls as the menu-bar item, in a window. A crowded menu bar (the notch,
-    /// Bartender) can hide a new item, so opening the app always shows this window.
+    /// The same controls as the menu-bar item, in a window that can be moved, resized and
+    /// kept open. It opens at launch, when the app is opened again (a crowded menu bar, the
+    /// notch or Bartender can hide a new item), from the window button in the menu-bar
+    /// panel, and when something needs a look. Its size and place are kept between launches.
     private var window: NSWindow?
     private var signals: [DispatchSourceSignal] = []
 
@@ -53,28 +55,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Quitting while recording, starting, saving or making a copy finishes that first,
-    /// waiting at most 30 seconds in case a stop hangs.
+    /// waiting at most 30 seconds in case a stop hangs. Whichever comes first answers; a
+    /// task group would wait for the hung work as well.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard RecorderModel.shared.hasWorkInFlight else { return .terminateNow }
+        guard !isWaitingToQuit else { return .terminateLater }
+        isWaitingToQuit = true
         Task {
-            let work = Task { await RecorderModel.shared.finishBeforeQuit() }
-            let deadline = Task { try? await Task.sleep(for: .seconds(30)) }
-            await withTaskGroup(of: Void.self) { group in
-                group.addTask { await work.value }
-                group.addTask { await deadline.value }
-                await group.next()
-                group.cancelAll()
-            }
-            sender.reply(toApplicationShouldTerminate: true)
+            await RecorderModel.shared.finishBeforeQuit()
+            self.replyToQuit(sender)
+        }
+        Task {
+            try? await Task.sleep(for: Self.quitDeadline)
+            self.replyToQuit(sender)
         }
         return .terminateLater
     }
 
+    static let quitDeadline = Duration.seconds(30)
+    private var isWaitingToQuit = false
+
+    private func replyToQuit(_ sender: NSApplication) {
+        guard isWaitingToQuit else { return }
+        isWaitingToQuit = false
+        sender.reply(toApplicationShouldTerminate: true)
+    }
+
     private func showWindow() {
         let window = self.window ?? {
-            let window = NSWindow(contentViewController: NSHostingController(rootView: MenuView()))
+            let controller = NSHostingController(rootView: MenuView(host: .window))
+            // The panel's smallest size is the window's; nothing caps how large it grows.
+            controller.sizingOptions = [.minSize]
+            let window = NSWindow(contentViewController: controller)
             window.title = "OneHertz"
-            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            window.setContentSize(NSSize(width: MenuPanel.width, height: MenuPanel.height))
             window.isReleasedWhenClosed = false
             window.center()
             window.setFrameAutosaveName("OneHertzControls")

@@ -87,7 +87,11 @@ struct CapturePane: View {
     let update: UpdateState?
     let settings: MenuSettings
     let actions: MenuActions
+    /// Under the menu-bar item: a button that opens the window.
+    var opensWindow = false
     let openPreferences: () -> Void
+
+    static let windowHelp = "Open OneHertz in a window you can move, resize and keep open (⌘O)"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -132,17 +136,37 @@ struct CapturePane: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Circle()
                 .fill(dotColor)
                 .frame(width: 9, height: 9)
                 .accessibilityHidden(true)
+            // One line each: with the window button beside the gear, "Recording" has less room.
             Text("OneHertz")
                 .font(.headline)
+                .lineLimit(1)
+                .fixedSize()
             Text(state.status)
                 .font(.callout)
                 .foregroundStyle(.secondary)
-            Spacer(minLength: 4)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: 0)
+            if opensWindow {
+                Button {
+                    actions.openWindow()
+                } label: {
+                    Image(systemName: "macwindow")
+                        .font(.body)
+                        .frame(width: 24, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .keyboardShortcut("o", modifiers: .command)
+                .help(Self.windowHelp)
+                .accessibilityLabel("Open Window")
+            }
             Button {
                 openPreferences()
             } label: {
@@ -195,8 +219,8 @@ struct CapturePane: View {
         }
     }
 
-    static func labels(state: CaptureState, update: UpdateState?, settings: MenuSettings, preview: Bool) -> [String] {
-        var lines = ["header: OneHertz \(state.status); button: Preferences (⌘,)"]
+    static func labels(state: CaptureState, update: UpdateState?, settings: MenuSettings, preview: Bool, opensWindow: Bool = false) -> [String] {
+        var lines = ["header: OneHertz \(state.status); \(opensWindow ? "button: Open Window (help: \(windowHelp)); " : "")button: Preferences (⌘,)"]
         lines += PreviewCard.labels(state: state, speed: settings.playSpeed, hasImage: preview)
         lines.append("button: \(state.recordTitle)\(state.canToggle ? "" : " (dimmed)"); help: \(state.recordHelp)")
         if state.choosesDisplay {

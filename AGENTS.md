@@ -12,6 +12,8 @@ point is Hustl, which stores a PNG per second and encodes afterwards.
 - `swift run hz export <folder> --fps 60` makes a playback copy without re-encoding.
 - `swift run hz export <folder> --share` makes a small 1080p H.264 copy to share
   (`--speed 60|120|240|480`, `--height`, `--quality`).
+- `swift run hz recover <folder>` writes the `summary.json` a recording never got because
+  it was not closed (the app quit, the Mac lost power). It reads the master, never writes it.
 - `script/build_app.sh [--run]` builds the dev menu-bar app ("OneHertz Dev", bundle id
   `design.kelsy.onehertz.dev`) into a new `dist/OneHertz-<time>/OneHertz.app` and signs it
   with the identity in `.local/signing-identity` (git-ignored; a local development
@@ -148,19 +150,52 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   (`VTPixelTransferSession`, by the frame's own BT.601 tags, to 480 px wide in Display P3).
   Neither ever enlarges. Both are made in memory on each call; nothing is written to disk
   or cached. Measurements: `research/2026-12-01/previews`.
+- Not closed: a recording without `summary.json` whose master has stopped growing was cut
+  off. The master is fragmented, so all but its last few seconds play as they are.
+  `Recovery.summary` reads the frame count and length back from the master's index and the
+  log; the app keeps that in memory and shows the clip like any other, and `hz recover`
+  writes it as a new `summary.json` (never for a master that changed in the last minute).
+  Its `interruption` says it was not closed cleanly.
+- Told when it stops: a recording the person did not stop must not end in silence (one did,
+  and an hour of work went unrecorded). `RecordingAlerts` posts macOS notifications with a
+  sound. `announce` is for a recording cut short while the app lives. The stop alarm is for
+  when it does not: a notification scheduled 30 s ahead under one identifier and scheduled
+  again, at most every 5 s, only when the frame count has grown (`RecordingWatch`), so a
+  crash, a kill, a hang or a recorder that stops saving frames lets macOS deliver it. It is
+  taken back on stop and before sleep. 30 s without a frame also stops the recording with
+  that reason. At launch `RecordingLibrary.cutOff` finds the newest recording left open and
+  the notice says when it ends, once per recording (`reportedCutOff` in user defaults).
+  Notifications need an app bundle (`SystemAlerts.isAvailable`); `swift run`, the snapshot
+  tool and tests get `NoAlerts`. Whether the alarm reaches the screen after a kill has to
+  be checked by hand: start a recording in a built app, `kill -9` it, wait 30 s.
+- Overview: `UsageStats` turns the listed recordings (start, length, size, measured time
+  away; no file is opened) into totals, the last 14 days, an hour-of-day histogram and a
+  streak, splitting a recording hour by hour so one across midnight counts on both days.
+  `OverviewStrip` shows it above the clips, in the same scroll: closed, one row (today, the
+  last 7 days, the streak, a bar a day); the chart button, ⌘I or a click opens the rest in
+  place (totals, time of day, apps in front). Open or closed is kept per host
+  (`overviewOpenInMenu`, `overviewOpenInWindow`). The per-app totals are the one part that
+  reads files: `RecorderModel.readAppTotals` sums each closed recording's `SessionContext`
+  when the details first come into view, in memory, app names only (never window titles).
 - Copies: `RecordingLibrary.Copy.Kind` is `.original(framesPerSecond:)`
   (`timelapse-<fps>fps.mov`, as large as the master) or `.share(speed:height:)`, and the
   file name carries it. A new attempt gets the next free name (`-2`, `-3`); nothing
   replaces an unfinished or outdated copy.
 - Menu-bar item: `MenuBarBadge` draws "● Rec" or a red dot and the elapsed time as one
   non-template `NSImage` whose drawing handler picks colours for the menu bar's appearance.
+  Its text is measured and drawn under `Guarded`: Core Text has raised from there, and the
+  item is redrawn every second of a recording; when layout fails it shows the dot alone.
   A SwiftUI label keeps only one Text and one Image (a Shape or Circle is dropped, a symbol
   loses its colour, Text loses `monospacedDigit()`), and `.accessibilityLabel` / `.help` on
   it are ignored; the image's `accessibilityDescription` is what VoiceOver reads
   (`research/2026-12-01/menu-bar-item`).
 - App: `RecorderModel` drives both the menu-bar item and a control window that opens at
-  launch and on reopen (a crowded menu bar, the notch or Bartender can hide a new item).
-  Both show `MenuPanel`, 584 x 470 pt in two panes. The left pane (`CapturePane`) has the
+  launch, on reopen (a crowded menu bar, the notch or Bartender can hide a new item), from
+  the window button in the menu-bar panel (⌘O, `MenuActions.openWindow`) and when a notice
+  needs a look. Both show `MenuPanel` in two panes: under the menu-bar item
+  (`MenuPanel.Host.menu`) it is 584 x 470 pt; in the window (`.window`) that is its
+  smallest size and it grows with the window, the clip grid adding columns. The window's
+  frame is autosaved. The left pane (`CapturePane`) has the
   state, a preview card, Record / Stop Capture, the display picker
   (`ScreenRecorder.Options.displayID`, kept in user defaults; the main display when the
   chosen one is away), "Every 1 second" (fixed: the product is named for 1 Hz) and Speed,
@@ -174,12 +209,22 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   `ClipCard` (grid) or `ClipRow` (list), kept in user defaults. A clip shows a picture
   (`Thumbnail`) and `SessionContext.line`, read when the clip comes into view
   (`RecorderModel.want`), two at a time, after its time away is known, at most three tries
-  a launch, the 96 most recently shown pictures kept; plus the copy's length, its size and
-  the date. This app's own recording in progress shows the live preview. Click plays the share copy; under the pointer a
+  a launch, the 96 most recently shown pictures kept. A card leads with what was on screen
+  (`Clip.headline`); the one thing on its picture is how long the recording ran
+  (`recordedLength`, not the copy's length); the line under it is the time and what it is doing (`Clip.detail`),
+  then `Clip.tags` drawn by `ClipTags`: an orange "not closed" or "cut short", and a blue
+  tag for each copy that exists (`Clip.made`, also ticked in the share menu; a narrow card
+  shows "3 copies"). The picture's badges are overlays on a fixed frame: laid out with the
+  filling picture they were pushed past its edges and cut off. Size and the copy's length are in the help. `ClipSort` (newest,
+  oldest, longest, largest; kept in user defaults, a recording in progress always first)
+  orders the list in `MenuPanel`, from the sort menu in the clips header. By date,
+  `ClipSection` puts the clips under day headings with the day's total ("Today · 47 min ·
+  5 clips") and folds a day's brief clips (under a minute, closed cleanly, no copy; two or
+  more) into one row the person can open; by length or size the list is flat. This app's own recording in progress shows the live preview. Click plays the share copy; under the pointer a
   share menu of the other speeds and the two full-size copies, each named by how long it
   plays, and a folder button; right-click offers all of them. Pictures and context stay in
   memory; nothing is written.
-  The code lives in three targets: `OneHertzUI` holds the views and the model,
+  The code lives in three targets (plus `OneHertzGuard`, see Conventions): `OneHertzUI` holds the views and the model,
   `OneHertzApp` is the entry point and the icon, and `OneHertzSnapshots` renders the views
   offscreen. `MenuView` reads `RecorderModel` and hands plain values to `MenuPanel`
   (`CaptureState`, `Clip`, `ClipDetails`, `MenuSettings`, `UpdateState`), so a tool can
@@ -216,8 +261,20 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   cooperative pool. Swift has one cooperative thread per core; a few blocked reads at once
   used them all and hung CI on the eight-core mini.
   `morePlaybackCopiesAtOnceThanCoresAllFinish` hangs if one slips back in.
+- A copy (`ShareExporter`, `Retimer`) hands frames to its `AVAssetWriter` receiver through
+  `Feed.append` (`appendImmediately`, asked again every 2 ms, at most 30 s without a frame
+  taken), never the receiver's own `await append`: that call sometimes never returned and
+  never threw, which left a copy waiting for good and hung about one CI run in ten
+  (`research/2026-12-04/test-hang`). `copiesNeverWaitOnAWritersOwnAppend` fails when one
+  slips back in.
+- Swift cannot catch an Objective-C exception, and one nobody catches ends the app and
+  the recording with it (it did, twice: `research/2026-12-04/quit-while-recording`). Calls
+  known to raise run under `Guarded.run`, which throws the exception as a Swift error (one
+  Objective-C function in the `OneHertzGuard` target does the catching): laying out text
+  (`NSAttributedString`, `CTLine`) and making an `AVAssetWriterInput`.
+  `callsKnownToRaiseObjectiveCExceptionsRunUnderGuarded` fails when one slips out.
 - Before making an `AVAssetWriterInput`, ask the writer `canApply(outputSettings:)`: an
-  input made with settings it refuses raises an exception Swift cannot catch. The Mac's
+  input made with settings it refuses raises an exception. The Mac's
   hardware encoder serves 32 sessions at once and refuses the settings past that, so
   `ShareExporter` runs two encodes at a time through a `Gate`, and the tests' master
   fixture takes turns the same way.

@@ -59,6 +59,18 @@ package final class RecorderModel {
     var clipLayout = ClipLayout.grid {
         didSet { defaults.set(clipLayout.rawValue, forKey: Keys.clipLayout) }
     }
+    /// The order of the clip list. Kept between launches.
+    var clipSort = ClipSort.newest {
+        didSet { defaults.set(clipSort.rawValue, forKey: Keys.clipSort) }
+    }
+    /// Whether the overview's details are open above the clips, in the menu-bar panel and
+    /// in the window. Kept between launches; the small panel starts closed, the window too.
+    var overviewOpenInMenu = false {
+        didSet { defaults.set(overviewOpenInMenu, forKey: Keys.overviewOpenInMenu) }
+    }
+    var overviewOpenInWindow = false {
+        didSet { defaults.set(overviewOpenInWindow, forKey: Keys.overviewOpenInWindow) }
+    }
     /// A small picture of the newest captured frame while recording, a couple of seconds old
     /// at most. Nil at rest: the preview never keeps capture running.
     private(set) var livePreview: CGImage?
@@ -89,6 +101,12 @@ package final class RecorderModel {
     /// The time away found in each closed recording, by its id. A closed master never changes.
     private var measuredAway: [String: TimeAway] = [:]
     private var isMeasuringAway = false
+    /// What recordings that were never closed hold, read from their masters, by id and the
+    /// master's size (one still growing is read again). In memory only: the library is read,
+    /// never written.
+    private var recovered: [String: (bytes: Int, summary: ScreenRecorder.Summary?)] = [:]
+    private var isRecovering = false
+    @ObservationIgnored private var isWatchingLive = false
     /// Closed recordings' pictures and context lines, by id, read when a clip comes into view.
     /// A closed master and its log never change. Kept in memory only, nothing is written,
     /// and at most `cachedPictures` pictures, the least recently shown dropped first.
@@ -103,6 +121,12 @@ package final class RecorderModel {
     /// Failed reads by id: a recording gets three tries a launch.
     @ObservationIgnored private var failures: [String: Int] = [:]
     private var previewTick = 0
+    /// Each closed recording's per-app time, by id, read when the overview is opened. A
+    /// closed log never changes. In memory only.
+    @ObservationIgnored private var appSums: [String: [SessionContext.App]] = [:]
+    @ObservationIgnored private var isReadingApps = false
+    /// Per-app time across the library, most first; nil until the overview asks for it.
+    private(set) var appTotals: [SessionContext.App]?
 
     private struct ExportKey: Hashable {
         let recording: String
@@ -113,6 +137,10 @@ package final class RecorderModel {
     private let root: URL
     private let defaults: UserDefaults
     private var screenObserver: NSObjectProtocol?
+    /// Tells the person when a recording stops and they did not stop it.
+    private let alerts: any RecordingAlerts
+    @ObservationIgnored private var watch: RecordingWatch?
+    @ObservationIgnored private var sleepObservers: [NSObjectProtocol] = []
 
     private enum Keys {
         static let playSpeed = "playSpeed"
@@ -120,16 +148,27 @@ package final class RecorderModel {
         static let appearance = "appearance"
         static let logsWindowTitles = "logsWindowTitles"
         static let clipLayout = "clipLayout"
+        static let clipSort = "clipSort"
+        static let overviewOpenInMenu = "overviewOpenInMenu"
+        static let overviewOpenInWindow = "overviewOpenInWindow"
+        /// The folder name of the cut-off recording the person has been told about.
+        static let reportedCutOff = "reportedCutOff"
     }
 
-    package init(root: URL = RecordingLibrary.standardRoot, defaults: UserDefaults = .standard) {
+    package init(
+        root: URL = RecordingLibrary.standardRoot, defaults: UserDefaults = .standard, alerts: (any RecordingAlerts)? = nil
+    ) {
         self.root = root
         self.defaults = defaults
+        self.alerts = alerts ?? (SystemAlerts.isAvailable ? SystemAlerts() : NoAlerts())
         if let speed = ShareExporter.Speed(rawValue: defaults.integer(forKey: Keys.playSpeed)) { playSpeed = speed }
         if let id = defaults.object(forKey: Keys.displayID) as? NSNumber { chosenDisplayID = id.uint32Value }
         if let raw = defaults.string(forKey: Keys.appearance), let choice = AppearanceChoice(rawValue: raw) { appearance = choice }
         if defaults.object(forKey: Keys.logsWindowTitles) != nil { logsWindowTitles = defaults.bool(forKey: Keys.logsWindowTitles) }
         if let raw = defaults.string(forKey: Keys.clipLayout), let layout = ClipLayout(rawValue: raw) { clipLayout = layout }
+        if let raw = defaults.string(forKey: Keys.clipSort), let sort = ClipSort(rawValue: raw) { clipSort = sort }
+        overviewOpenInMenu = defaults.bool(forKey: Keys.overviewOpenInMenu)
+        overviewOpenInWindow = defaults.bool(forKey: Keys.overviewOpenInWindow)
         updater.finishWork = { [weak self] in await self?.finishBeforeQuit() }
         releaseUpdater.isRecording = { [weak self] in self?.isRecording ?? false }
         screenObserver = NotificationCenter.default.addObserver(
@@ -137,7 +176,37 @@ package final class RecorderModel {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.displays = Self.connectedDisplays() }
         }
+        // Asleep, no frames are saved and none are missed: the alarm must not go off on waking.
+        let workspace = NSWorkspace.shared.notificationCenter
+        sleepObservers = [
+            workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.alerts.disarmStopAlarm() }
+            },
+            workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.watch?.woke(at: Date()) }
+            },
+        ]
         refresh()
+        reportCutOff()
+    }
+
+    /// At launch: if the app went while recording, say so, once, with when the recording ends.
+    private func reportCutOff() {
+        guard let recording = RecordingLibrary.cutOff(in: recordings, reported: defaults.string(forKey: Keys.reportedCutOff))
+        else { return }
+        defaults.set(recording.name, forKey: Keys.reportedCutOff)
+        Task {
+            let summary = try? await Recovery.summary(of: recording.folder)
+            // A recording started meanwhile cleared the notice; leave it be.
+            guard phase == .idle, notice == nil else { return }
+            notice = Notice(text: RecordingAlertText.cutOff(recording, summary: summary))
+            onAttention?()
+        }
+    }
+
+    /// Opens the window, from the menu-bar panel's button.
+    func showWindow() {
+        onAttention?()
     }
 
     package var isRecording: Bool { phase == .recording || phase == .stopping }
@@ -201,6 +270,12 @@ package final class RecorderModel {
             activity = ProcessInfo.processInfo.beginActivity(
                 options: .userInitiatedAllowingIdleSystemSleep, reason: "Recording the screen once a second")
             phase = .recording
+            watch = RecordingWatch(at: Date())
+            alerts.prepare { [weak self] in
+                guard let self, self.phase == .recording, self.notice == nil else { return }
+                self.notice = Notice(text: RecordingAlertText.notificationsOff)
+            }
+            alerts.armStopAlarm(after: RecordingWatch.alarmDelay, started: Date())
             clock = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(1))
@@ -226,6 +301,7 @@ package final class RecorderModel {
     private func performStop(because reason: String?) async {
         clock?.cancel()
         clock = nil
+        watch = nil
         var problem: String?
         if let recorder {
             do {
@@ -235,6 +311,8 @@ package final class RecorderModel {
                 problem = error.localizedDescription
             }
         }
+        // The movie is closed (or could not be): from here the app says what happened itself.
+        alerts.disarmStopAlarm()
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
         recorder = nil
@@ -246,6 +324,7 @@ package final class RecorderModel {
         refresh()
         if let problem {
             notice = Notice(text: problem)
+            alerts.announce(title: RecordingAlertText.stoppedTitle, body: problem)
             onAttention?()
         }
         releaseUpdater.recordingDidStop()
@@ -255,6 +334,13 @@ package final class RecorderModel {
         guard phase == .recording, let recorder, let folder, let started else { return }
         progress = recorder.progress()
         elapsed = Date().timeIntervalSince(started)
+        switch watch?.saw(frames: progress.frames, at: Date()) {
+        case .push: alerts.armStopAlarm(after: RecordingWatch.alarmDelay, started: started)
+        case .stalled:
+            stopRecording(because: RecordingAlertText.stalledReason)
+            return
+        case .wait, nil: break
+        }
         bytes = (try? FileManager.default.attributesOfItem(atPath: folder.master.path)[.size] as? Int) ?? bytes
         previewTick += 1
         if previewTick % 2 == 1 {
@@ -289,9 +375,13 @@ package final class RecorderModel {
     // MARK: Recordings
 
     func refresh() {
-        recordings = RecordingLibrary.recordings(in: root, limit: .max, active: folder).map(withAway)
+        recordings = RecordingLibrary.recordings(in: root, limit: .max, active: folder).map(withRecovered).map(withAway)
         displays = Self.connectedDisplays()
         loginItem = Self.currentLoginItem()
+        recoverUnclosed()
+        lookAgainAtLiveRecordings()
+        // Once the overview has been opened, its app totals follow the list.
+        if appTotals != nil { readAppTotals() }
         measureAway()
         let listed = Set(recordings.map(\.id))
         for id in pictures.keys where !listed.contains(id) { pictures[id] = nil }
@@ -389,6 +479,49 @@ package final class RecorderModel {
         }
     }
 
+    /// A recording another process is making (`hz record`), or one cut off moments ago,
+    /// counts as live while its master was written in the last ten seconds. Nothing else
+    /// would list it again, and a cut-off one would say "Recording now" for good.
+    private func lookAgainAtLiveRecordings() {
+        guard !isWatchingLive, recordings.contains(where: { $0.isInProgress && $0.folder != folder }) else { return }
+        isWatchingLive = true
+        Task {
+            try? await Task.sleep(for: .seconds(Self.liveCheckSeconds))
+            isWatchingLive = false
+            refresh()
+        }
+    }
+
+    static let liveCheckSeconds = 2.0
+
+    /// A recording that was never closed, with the summary read back from its master.
+    private func withRecovered(_ recording: Recording) -> Recording {
+        guard recording.summary == nil, !recording.isInProgress,
+              let known = recovered[recording.id], known.bytes == recording.bytes, let summary = known.summary
+        else { return recording }
+        return Recording(
+            folder: recording.folder, summary: summary, bytes: recording.bytes, isInProgress: false,
+            playable: recording.playable, created: recording.created, away: recording.away)
+    }
+
+    /// Reads the length of recordings that were never closed (the app quit, the Mac lost
+    /// power) from their masters, so their clips play and name their length like any other.
+    private func recoverUnclosed() {
+        guard !isRecovering else { return }
+        let pending = recordings.filter {
+            $0.summary == nil && !$0.isInProgress && recovered[$0.id]?.bytes != $0.bytes
+        }
+        guard !pending.isEmpty else { return }
+        isRecovering = true
+        Task {
+            for recording in pending {
+                recovered[recording.id] = (recording.bytes, try? await Recovery.summary(of: recording.folder))
+            }
+            isRecovering = false
+            refresh()
+        }
+    }
+
     private func withAway(_ recording: Recording) -> Recording {
         var recording = recording
         recording.away = measuredAway[recording.id]
@@ -411,6 +544,33 @@ package final class RecorderModel {
             measureAway()
             readDetails()
         }
+    }
+
+    /// Sums each closed recording's log by app, off the main actor, for the overview. Only
+    /// logs not read before are read; the totals cover the recordings listed now.
+    func readAppTotals() {
+        guard !isReadingApps else { return }
+        let closed = recordings.filter { !$0.isInProgress && $0.summary != nil }
+        let pending = closed.filter { appSums[$0.id] == nil }
+        func publish() {
+            let listed = Set(closed.map(\.id))
+            appSums = appSums.filter { listed.contains($0.key) }
+            appTotals = UsageStats.apps(in: appSums.values.map { SessionContext(apps: $0, windows: [], seconds: 0) })
+        }
+        guard !pending.isEmpty else { return publish() }
+        isReadingApps = true
+        let away = measuredAway
+        Task {
+            for recording in pending {
+                appSums[recording.id] = await Self.apps(of: recording, away: away[recording.id])
+            }
+            isReadingApps = false
+            publish()
+        }
+    }
+
+    nonisolated private static func apps(of recording: Recording, away: TimeAway?) async -> [SessionContext.App] {
+        ((try? SessionContext.read(folder: recording.folder, away: away)) ?? nil)?.apps ?? []
     }
 
     /// The copy being made of this recording, and how far it has got (0 to 1). With several
@@ -522,7 +682,7 @@ package final class RecorderModel {
         MenuSettings(
             playSpeed: playSpeed, loginItem: loginItem,
             checksAutomatically: releaseUpdater.isAvailable ? releaseUpdater.checksAutomatically : nil,
-            appearance: appearance, logsWindowTitles: logsWindowTitles, layout: clipLayout)
+            appearance: appearance, logsWindowTitles: logsWindowTitles, layout: clipLayout, sort: clipSort)
     }
 
     /// Opens OneHertz when the person logs in, through macOS's login items. macOS may ask

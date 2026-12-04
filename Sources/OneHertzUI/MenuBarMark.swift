@@ -1,4 +1,5 @@
 import AppKit
+import OneHertzCore
 import SwiftUI
 
 /// What the menu-bar item says: a dot and a few characters on a soft pill. "● Rec" when
@@ -47,12 +48,37 @@ package struct MenuBarBadge: Equatable, Sendable {
     /// minutes; it grows only at 10:00 and 1:00:00.
     static let minimumText = "0:00"
 
+    /// Measures and draws the item's text. The system's own, except in a test.
+    struct Typesetter: Sendable {
+        var size: @Sendable (NSAttributedString) -> NSSize
+        var draw: @Sendable (NSAttributedString, NSPoint) -> Void
+
+        static let system = Typesetter(size: { $0.size() }, draw: { $0.draw(at: $1) })
+    }
+
+    /// The width kept for a character when the text cannot be measured: 12 pt SF Mono's
+    /// advance, rounded up.
+    static let fallbackAdvance: CGFloat = 8
+
     /// The item as a non-template image. Its size depends only on the text.
-    package var image: NSImage {
-        let attributes: [NSAttributedString.Key: Any] = [.font: Self.font]
-        let textWidth = ceil(max(
-            (text as NSString).size(withAttributes: attributes).width,
-            (Self.minimumText as NSString).size(withAttributes: attributes).width))
+    package var image: NSImage { image(typesetter: .system) }
+
+    /// Laying out text can raise an Objective-C exception: on macOS 27.2.1 Core Text did,
+    /// from `size()`, when the item was redrawn for the menu bar's other copies, and the
+    /// app quit mid-recording (research/2026-12-04/quit-while-recording). The item is
+    /// redrawn every second of a recording, so its text is measured and drawn under
+    /// `Guarded`: when that fails the item keeps a fixed width and shows its dot alone
+    /// until the next redraw.
+    func image(typesetter: Typesetter) -> NSImage {
+        func measured(_ string: String) -> CGFloat? {
+            try? Guarded.run("measuring the menu-bar item") {
+                typesetter.size(NSAttributedString(string: string, attributes: [.font: Self.font])).width
+            }
+        }
+        let longest = text.count >= Self.minimumText.count ? text : Self.minimumText
+        let textWidth = ceil(
+            measured(text).flatMap { own in measured(Self.minimumText).map { max(own, $0) } }
+                ?? CGFloat(longest.count) * Self.fallbackAdvance)
         let size = NSSize(width: Self.padding * 2 + Self.dotSize + Self.gap + textWidth, height: Self.height)
         let text = self.text
         let dot = self.dot
@@ -65,11 +91,13 @@ package struct MenuBarBadge: Equatable, Sendable {
             let dotRect = NSRect(
                 x: Self.padding, y: (rect.height - Self.dotSize) / 2, width: Self.dotSize, height: Self.dotSize)
             NSBezierPath(ovalIn: dotRect).fill()
-            let drawn = NSAttributedString(string: text, attributes: [.font: Self.font, .foregroundColor: NSColor.labelColor])
-            let line = drawn.size()
-            // Centred in its slot, so "Rec" sits in the middle of the room kept for "0:00".
-            let x = dotRect.maxX + Self.gap + ((textWidth - line.width) / 2).rounded()
-            drawn.draw(at: NSPoint(x: x, y: ((rect.height - line.height) / 2).rounded()))
+            try? Guarded.run("drawing the menu-bar item") {
+                let drawn = NSAttributedString(string: text, attributes: [.font: Self.font, .foregroundColor: NSColor.labelColor])
+                let line = typesetter.size(drawn)
+                // Centred in its slot, so "Rec" sits in the middle of the room kept for "0:00".
+                let x = dotRect.maxX + Self.gap + ((textWidth - line.width) / 2).rounded()
+                typesetter.draw(drawn, NSPoint(x: x, y: ((rect.height - line.height) / 2).rounded()))
+            }
             return true
         }
         // A template image loses the red dot.

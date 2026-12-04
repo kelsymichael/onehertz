@@ -116,13 +116,45 @@ enum Snapshots {
         let ready = CaptureState(phase: .ready, displays: displays, display: displays[0])
         let details = madeUpDetails(for: list)
         let releaseSettings = MenuSettings(playSpeed: .x60, loginItem: .on, checksAutomatically: true)
+        // "Today" is the day of the newest made-up recording, so the headings read the same every run.
+        let today = madeUp(day: 9, hour: 18, minute: 0)
         scenes.append(panelScene("panel-grid", MenuPanel(
             capture: ready, recordings: list, details: details, update: UpdateState(status: .upToDate),
-            settings: releaseSettings, hovered: list[1].id)))
+            settings: releaseSettings, hovered: list[1].id, now: today)))
         scenes.append(panelScene("panel-list", MenuPanel(
             capture: ready, recordings: list, details: details, update: UpdateState(status: .upToDate),
             settings: MenuSettings(playSpeed: .x60, loginItem: .on, checksAutomatically: true, layout: .list),
-            hovered: list[2].id)))
+            hovered: list[2].id, now: today)))
+
+        // The window, dragged larger: the clips take the room, in more columns.
+        let wide = MenuPanel(
+            capture: ready, recordings: list, details: details, update: UpdateState(status: .upToDate),
+            settings: releaseSettings, host: .window, now: today)
+        scenes.append(Scene(name: "window-large", view: AnyView(wide.frame(width: 900, height: 640)), labels: wide.labels))
+
+        // The list sorted by length: the longest recording first.
+        scenes.append(panelScene("panel-list-longest", MenuPanel(
+            capture: ready, recordings: list, details: details, update: UpdateState(status: .upToDate),
+            settings: MenuSettings(playSpeed: .x60, loginItem: .on, checksAutomatically: true, layout: .list, sort: .longest), now: today)))
+
+        // The overview's details open above the clips, in the menu-bar panel and in a larger
+        // window, on the made-up recordings, with "today" fixed to the day of the newest one.
+        let apps = [
+            SessionContext.App(name: "Xcode", seconds: 14_800), SessionContext.App(name: "Figma", seconds: 9_300),
+            SessionContext.App(name: "Safari", seconds: 4_100), SessionContext.App(name: "Terminal", seconds: 3_454),
+            SessionContext.App(name: "Blender", seconds: 2_861), SessionContext.App(name: "Notes", seconds: 1_729),
+            SessionContext.App(name: "Linear", seconds: 1_362),
+        ]
+        let overview = MenuPanel(
+            capture: ready, recordings: list, details: details, update: UpdateState(status: .upToDate),
+            settings: MenuSettings(playSpeed: .x60, loginItem: .on, checksAutomatically: true, showsOverview: true), apps: apps, now: today)
+        scenes.append(panelScene("panel-overview", overview))
+        let overviewWindow = MenuPanel(
+            capture: ready, recordings: list, details: details, update: UpdateState(status: .upToDate),
+            settings: MenuSettings(playSpeed: .x60, loginItem: .on, checksAutomatically: true, showsOverview: true),
+            host: .window, apps: nil, now: today)
+        scenes.append(Scene(
+            name: "window-overview-reading", view: AnyView(overviewWindow.frame(width: 900, height: 640)), labels: overviewWindow.labels))
 
         // Recording, with a copy of another recording being made and an update waiting.
         let live = Recording(
@@ -131,6 +163,7 @@ enum Snapshots {
             created: madeUp(day: 10, hour: 8, minute: 0))
         let recording = CaptureState(
             phase: .recording, elapsed: 349, frames: 349, bytes: 9_400_000, displays: displays, display: displays[0])
+        let liveNow = madeUp(day: 10, hour: 8, minute: 6)
         let making = list[1].id
         let preview = madeUpPicture(seed: 7)
         let withLive: (Recording) -> ClipDetails = { $0.isInProgress ? ClipDetails(picture: preview) : details($0) }
@@ -139,13 +172,13 @@ enum Snapshots {
             primary: .share(speed: .x120, height: 1080),
             exporting: { $0.id == making ? (kind: .share(speed: .x120, height: 1080), fraction: 0.4) : nil },
             update: UpdateState(status: .available(version: "0.6.0")),
-            settings: MenuSettings(playSpeed: .x120, loginItem: .off, checksAutomatically: false))))
+            settings: MenuSettings(playSpeed: .x120, loginItem: .off, checksAutomatically: false), now: liveNow)))
         scenes.append(panelScene("panel-recording-list", MenuPanel(
             capture: recording, preview: preview, recordings: [live] + list.prefix(5), details: withLive,
             primary: .share(speed: .x120, height: 1080),
             exporting: { $0.id == making ? (kind: .share(speed: .x120, height: 1080), fraction: 0.4) : nil },
             update: UpdateState(status: .available(version: "0.6.0")),
-            settings: MenuSettings(playSpeed: .x120, loginItem: .off, checksAutomatically: false, layout: .list))))
+            settings: MenuSettings(playSpeed: .x120, loginItem: .off, checksAutomatically: false, layout: .list), now: liveNow)))
 
         // Preferences, behind the gear.
         scenes.append(panelScene("panel-preferences", MenuPanel(
@@ -204,6 +237,9 @@ enum Snapshots {
             (3, 9, 43, 1729, 95_500_000),
             (3, 9, 41, nil, 1_400_000),
             (2, 7, 3, 3723, 1_210_000_000),
+            // Two short test clips on the newest day: the day folds them into one row.
+            (9, 12, 30, 4, 300_000),
+            (9, 12, 28, 2, 200_000),
         ]
         return specs.map { spec in
             let created = madeUp(day: spec.day, hour: spec.hour, minute: spec.minute)
@@ -212,7 +248,10 @@ enum Snapshots {
                 folder: SessionFolder(url: URL(fileURLWithPath: "/made-up/\(name)")),
                 summary: spec.frames.map { summary(frames: $0, seconds: Double($0), bytes: spec.bytes) },
                 bytes: spec.bytes, isInProgress: false,
-                playable: spec.frames == 2201 ? [.standard] : [], created: created)
+                playable: spec.frames == 2201 ? [.standard]
+                    : spec.frames == 468 ? [.standard, .share(speed: .x120, height: 1080), .original(framesPerSecond: 60)]
+                    : [],
+                created: created)
         }
     }
 
