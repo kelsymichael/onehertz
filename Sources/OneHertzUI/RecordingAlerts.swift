@@ -15,8 +15,10 @@ import UserNotifications
 ///   delivers it. Stopping the recording takes it back.
 @MainActor
 package protocol RecordingAlerts: AnyObject {
-    /// Asks, once, to show notifications. `denied` is called when the person has said no.
-    func prepare(denied: @escaping @MainActor () -> Void)
+    /// Whether macOS will show this app's notifications, read from the system each time:
+    /// the person can change it in System Settings while the app runs. `asking` first asks
+    /// to show them, which macOS puts to the person once.
+    func isAllowed(asking: Bool) async -> Bool
     /// Schedules the stop alarm `seconds` from now, in place of one already waiting.
     func armStopAlarm(after seconds: TimeInterval, started: Date)
     func disarmStopAlarm()
@@ -78,6 +80,19 @@ package enum RecordingAlertText {
     package static let stalledReason = "no frame was saved for \(Int(RecordingWatch.stallLimit)) seconds"
     package static let notificationsOff = "OneHertz cannot tell you if this recording stops by itself: its notifications are turned off. Allow them in System Settings › Notifications › OneHertz."
 
+    /// How often a recording asks macOS again whether notifications are allowed.
+    package static let checkEvery = 5
+
+    /// The notice to show once macOS has said whether notifications are allowed. Only the
+    /// notice about notifications is put up or taken down; any other stays.
+    package static func notice(
+        allowed: Bool, recording: Bool, showing: RecorderModel.Notice?
+    ) -> RecorderModel.Notice? {
+        let off = RecorderModel.Notice(text: notificationsOff)
+        if showing == off { return allowed || !recording ? nil : off }
+        return showing ?? (allowed || !recording ? nil : off)
+    }
+
     /// For the next launch after the app went mid-recording.
     package static func cutOff(_ recording: Recording, summary: ScreenRecorder.Summary?) -> String {
         let started = recording.created.map { " started \($0.formatted(date: .abbreviated, time: .shortened))" } ?? ""
@@ -103,7 +118,7 @@ extension RecordingLibrary {
 @MainActor
 package final class NoAlerts: RecordingAlerts {
     package init() {}
-    package func prepare(denied: @escaping @MainActor () -> Void) {}
+    package func isAllowed(asking: Bool) async -> Bool { true }
     package func armStopAlarm(after seconds: TimeInterval, started: Date) {}
     package func disarmStopAlarm() {}
     package func announce(title: String, body: String) {}
@@ -127,12 +142,21 @@ package final class SystemAlerts: NSObject, RecordingAlerts, UNUserNotificationC
         center.removePendingNotificationRequests(withIdentifiers: [Self.alarmID])
     }
 
-    package func prepare(denied: @escaping @MainActor () -> Void) {
-        let center = self.center
-        Task {
-            let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
-            if !granted { denied() }
-        }
+    package func isAllowed(asking: Bool) async -> Bool {
+        await Self.isAllowed(asking: asking)
+    }
+
+    /// Off the main actor. The answer is the system's setting as it is now, never what the
+    /// request returned: that is false for any failure, and says nothing about a later change.
+    nonisolated private static func isAllowed(asking: Bool) async -> Bool {
+        let center = UNUserNotificationCenter.current()
+        if asking { _ = try? await center.requestAuthorization(options: [.alert, .sound]) }
+        return shows(await center.notificationSettings().authorizationStatus)
+    }
+
+    /// Only a plain no counts as turned off. Not yet asked, or allowed quietly, is not.
+    nonisolated package static func shows(_ status: UNAuthorizationStatus) -> Bool {
+        status != .denied
     }
 
     package func armStopAlarm(after seconds: TimeInterval, started: Date) {

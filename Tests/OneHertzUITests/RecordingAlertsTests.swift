@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UserNotifications
 @testable import OneHertzCore
 @testable import OneHertzUI
 
@@ -8,6 +9,34 @@ import Testing
 /// "only while frames are being saved".
 @Suite struct RecordingAlertsTests {
     private let start = Date(timeIntervalSinceReferenceDate: 800_000_000)
+
+    /// The notice once stayed up for the whole recording after the person had allowed
+    /// notifications in System Settings: it was decided once, at the start.
+    @Test func theNoticeAboutNotificationsFollowsTheSettingAsItIsNow() {
+        let off = RecorderModel.Notice(text: RecordingAlertText.notificationsOff)
+        let other = RecorderModel.Notice(text: "The recording was cut short: the display went away")
+        // Turned off while recording: the notice goes up. Allowed again: it comes down.
+        #expect(RecordingAlertText.notice(allowed: false, recording: true, showing: nil) == off)
+        #expect(RecordingAlertText.notice(allowed: false, recording: true, showing: off) == off)
+        #expect(RecordingAlertText.notice(allowed: true, recording: true, showing: off) == nil)
+        #expect(RecordingAlertText.notice(allowed: true, recording: true, showing: nil) == nil)
+        // It is about "this recording": with none running it is never shown.
+        #expect(RecordingAlertText.notice(allowed: false, recording: false, showing: nil) == nil)
+        #expect(RecordingAlertText.notice(allowed: false, recording: false, showing: off) == nil)
+        // Another notice is never replaced or removed by this check.
+        for allowed in [true, false] {
+            for recording in [true, false] {
+                #expect(RecordingAlertText.notice(allowed: allowed, recording: recording, showing: other) == other)
+            }
+        }
+    }
+
+    @Test func onlyAPlainNoCountsAsNotificationsTurnedOff() {
+        #expect(!SystemAlerts.shows(.denied))
+        #expect(SystemAlerts.shows(.authorized))
+        #expect(SystemAlerts.shows(.provisional))
+        #expect(SystemAlerts.shows(.notDetermined))
+    }
 
     @Test func theAlarmIsPushedOnlyWhileFramesKeepArriving() {
         var watch = RecordingWatch(at: start)

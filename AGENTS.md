@@ -85,7 +85,8 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   domain) go in `script/public-allow.txt`; paths that must not be exported go in
   `script/public-export.exclude`.
 - A public release carries no path from the machine that built it: no
-  `source-root.txt`, a stripped binary, and `release.sh` fails if the bundle holds `$HOME`.
+  `source-root.txt`, a stripped binary, and `release.sh` fails if the bundle holds `$HOME`,
+  or if anything in the finished, mounted disk image names `$HOME`, the checkout or `/Users/`.
 
 ## How the recorder works
 
@@ -163,7 +164,11 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   again, at most every 5 s, only when the frame count has grown (`RecordingWatch`), so a
   crash, a kill, a hang or a recorder that stops saving frames lets macOS deliver it. It is
   taken back on stop and before sleep. 30 s without a frame also stops the recording with
-  that reason. At launch `RecordingLibrary.cutOff` finds the newest recording left open and
+  that reason. With notifications turned off none of this reaches the person, so a
+  recording shows a notice; `RecorderModel.checkAlerts` reads the setting from macOS at the
+  start, every 5 s of a recording, when the app becomes active and at the stop
+  (`RecordingAlertText.notice`), never from what the first request returned: the person
+  changes it in System Settings while the app runs. At launch `RecordingLibrary.cutOff` finds the newest recording left open and
   the notice says when it ends, once per recording (`reportedCutOff` in user defaults).
   Notifications need an app bundle (`SystemAlerts.isAvailable`); `swift run`, the snapshot
   tool and tests get `NoAlerts`. Whether the alarm reaches the screen after a kill has to

@@ -139,8 +139,12 @@ mkdir "$MOUNT"
 /usr/bin/hdiutil attach "$DMG" -readonly -nobrowse -quiet -mountpoint "$MOUNT"
 ACCEPTED=0
 /usr/sbin/spctl --assess --type execute --verbose=2 "$MOUNT/OneHertz.app" && ACCEPTED=1
+# The image as people get it, the app inside it and the window layout: no home folder,
+# from this Mac or any other, and no path of this checkout.
+LOCAL_PATHS="$(grep -r -a -l -F -e "$HOME" -e "$ROOT_DIR" -e "/Users/" "$MOUNT" || true)"
 /usr/bin/hdiutil detach "$MOUNT" -quiet
 [[ $ACCEPTED -eq 1 ]] || fail "Gatekeeper does not accept the app inside $DMG"
+[[ -z "$LOCAL_PATHS" ]] || fail "these files inside $DMG contain a path from a Mac: $LOCAL_PATHS"
 
 (cd "$OUT/disk-image" && /usr/bin/shasum -a 256 OneHertz.dmg) > "$OUT/OneHertz.dmg.sha256"
 

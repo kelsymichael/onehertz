@@ -141,6 +141,8 @@ package final class RecorderModel {
     private let alerts: any RecordingAlerts
     @ObservationIgnored private var watch: RecordingWatch?
     @ObservationIgnored private var sleepObservers: [NSObjectProtocol] = []
+    @ObservationIgnored private var activeObserver: NSObjectProtocol?
+    @ObservationIgnored private var alertCheck: Task<Void, Never>?
 
     private enum Keys {
         static let playSpeed = "playSpeed"
@@ -186,8 +188,31 @@ package final class RecorderModel {
                 MainActor.assumeIsolated { self?.watch?.woke(at: Date()) }
             },
         ]
+        // Back from System Settings, most likely: the notice about notifications may be out of date.
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkAlerts() }
+        }
         refresh()
         reportCutOff()
+    }
+
+    /// Asks macOS whether it will show notifications and puts up, or takes down, the notice
+    /// that says it will not. Called when a recording starts (`asking`), every few seconds
+    /// of one, when the app comes to the front and when a recording stops: the person can
+    /// change the setting at any time, and the menu-bar panel opens without the app coming
+    /// to the front.
+    private func checkAlerts(asking: Bool = false) {
+        guard alertCheck == nil else { return }
+        guard phase == .recording || notice?.text == RecordingAlertText.notificationsOff else { return }
+        alertCheck = Task { [weak self, alerts] in
+            let allowed = await alerts.isAllowed(asking: asking)
+            guard let self else { return }
+            self.alertCheck = nil
+            let next = RecordingAlertText.notice(allowed: allowed, recording: self.phase == .recording, showing: self.notice)
+            if next != self.notice { self.notice = next }
+        }
     }
 
     /// At launch: if the app went while recording, say so, once, with when the recording ends.
@@ -271,10 +296,7 @@ package final class RecorderModel {
                 options: .userInitiatedAllowingIdleSystemSleep, reason: "Recording the screen once a second")
             phase = .recording
             watch = RecordingWatch(at: Date())
-            alerts.prepare { [weak self] in
-                guard let self, self.phase == .recording, self.notice == nil else { return }
-                self.notice = Notice(text: RecordingAlertText.notificationsOff)
-            }
+            checkAlerts(asking: true)
             alerts.armStopAlarm(after: RecordingWatch.alarmDelay, started: Date())
             clock = Task { [weak self] in
                 while !Task.isCancelled {
@@ -322,6 +344,8 @@ package final class RecorderModel {
         phase = .idle
         transition = nil
         refresh()
+        // "This recording" is over: the notice about notifications goes with it.
+        notice = RecordingAlertText.notice(allowed: true, recording: false, showing: notice)
         if let problem {
             notice = Notice(text: problem)
             alerts.announce(title: RecordingAlertText.stoppedTitle, body: problem)
@@ -343,6 +367,7 @@ package final class RecorderModel {
         }
         bytes = (try? FileManager.default.attributesOfItem(atPath: folder.master.path)[.size] as? Int) ?? bytes
         previewTick += 1
+        if previewTick % RecordingAlertText.checkEvery == 0 { checkAlerts() }
         if previewTick % 2 == 1 {
             Task {
                 let picture = await recorder.preview(maxWidth: Self.previewWidth)

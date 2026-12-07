@@ -6,6 +6,20 @@ the source but not yet in a download are listed under Unreleased.
 
 ## Unreleased
 
+## 0.7.1 (alpha), 2026-12-07
+
+- **The notice about notifications goes away once you allow them.** While recording,
+  OneHertz says so when macOS will not show its notifications, because then it cannot tell
+  you that a recording stopped by itself. It decided that once, when the recording started,
+  so the notice stayed up after you had allowed notifications in System Settings. It now
+  asks macOS again when you come back to OneHertz and every few seconds of a recording:
+  the notice goes within seconds of allowing them, comes back if you turn them off, and
+  never outlasts the recording it was about. It also appears only when notifications are
+  really turned off, not when macOS could not be asked.
+- **Each release is checked once more for paths from the Mac that built it.** The finished
+  disk image is opened and searched, the app inside it and the window layout, before
+  anything is published.
+
 ## 0.7.0 (alpha), 2026-12-04
 
 - **An overview of what you have recorded, above the clips.** A strip at the top of the
