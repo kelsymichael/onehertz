@@ -12,6 +12,26 @@ package struct DisplayChoice: Equatable, Identifiable, Sendable {
     }
 }
 
+/// The values that change every second of a recording: how far it has got and the newest
+/// frame. The app hands `MenuPanel` a closure that reads them, and only the views that show
+/// them call it, so the model's once-a-second writes redraw those views alone, not the
+/// clips and the overview.
+package struct LiveCapture {
+    package var elapsed: TimeInterval
+    package var frames: Int
+    package var bytes: Int
+    package var droppedFrames: Int
+    package var preview: CGImage?
+
+    package init(elapsed: TimeInterval = 0, frames: Int = 0, bytes: Int = 0, droppedFrames: Int = 0, preview: CGImage? = nil) {
+        self.elapsed = elapsed
+        self.frames = frames
+        self.bytes = bytes
+        self.droppedFrames = droppedFrames
+        self.preview = preview
+    }
+}
+
 /// What the capture pane shows about the recorder, as plain values, so a tool can draw it
 /// in any state.
 package struct CaptureState: Equatable {
@@ -44,6 +64,16 @@ package struct CaptureState: Equatable {
         self.canToggle = canToggle
         self.displays = displays
         self.display = display
+    }
+
+    /// This state with a recording's live values in place of its own.
+    func with(_ live: LiveCapture) -> CaptureState {
+        var state = self
+        state.elapsed = live.elapsed
+        state.frames = live.frames
+        state.bytes = live.bytes
+        state.droppedFrames = live.droppedFrames
+        return state
     }
 
     package var isRecording: Bool { phase == .recording || phase == .saving }
@@ -81,6 +111,26 @@ package struct CaptureState: Equatable {
 
 /// The left pane: the app's name and the gear, the preview, Record, the display, the rate
 /// and the speed, and how much faster the copies play.
+/// The capture pane, reading the live values itself when it is given them: this view, not
+/// the panel around it, is what the model's once-a-second writes redraw.
+struct LiveCapturePane: View {
+    let state: CaptureState
+    let preview: CGImage?
+    let live: (@MainActor () -> LiveCapture)?
+    let update: UpdateState?
+    let settings: MenuSettings
+    let actions: MenuActions
+    var opensWindow = false
+    let openPreferences: () -> Void
+
+    var body: some View {
+        let now = live?()
+        CapturePane(
+            state: now.map { state.with($0) } ?? state, preview: now.map(\.preview) ?? preview, update: update,
+            settings: settings, actions: actions, opensWindow: opensWindow, openPreferences: openPreferences)
+    }
+}
+
 struct CapturePane: View {
     let state: CaptureState
     let preview: CGImage?

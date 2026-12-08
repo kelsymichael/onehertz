@@ -14,13 +14,21 @@ package struct MenuView: View {
     }
 
     package var body: some View {
-        panel.onAppear { model.refresh() }
+        panel
+            .onAppear { model.refresh() }
+            .background(WindowVisibility { [host] shown in model.setShown(host, shown) })
     }
 
+    /// Nothing here reads the values that change every second of a recording: `live` and
+    /// `livePicture` read them inside the views that show them, so this body, and with it
+    /// the sorted clips, the day sections and the overview, is not redone every second.
     package var panel: MenuPanel {
-        MenuPanel(
+        // Drawn again when the day turns, for "Today" and the overview.
+        _ = model.listedDay
+        return MenuPanel(
             capture: capture,
-            preview: model.livePreview,
+            live: { model.liveCapture },
+            livePicture: { model.livePicture(for: $0) },
             notice: model.notice,
             recordings: model.recordings,
             details: { model.details(for: $0) },
@@ -49,8 +57,7 @@ package struct MenuView: View {
             case .stopping: .saving
             }
         return CaptureState(
-            phase: phase, elapsed: model.elapsed, frames: model.progress.frames, bytes: model.bytes,
-            droppedFrames: model.progress.droppedFrames,
+            phase: phase,
             canToggle: model.phase != .starting && model.phase != .stopping && !model.updater.isRestarting,
             displays: model.displays, display: model.recordedDisplay)
     }
@@ -138,6 +145,10 @@ package struct MenuPanel: View {
 
     let capture: CaptureState
     let preview: CGImage?
+    /// Reads a recording's live values (`LiveCapture`); called only by the capture pane.
+    let live: (@MainActor () -> LiveCapture)?
+    /// Reads the live preview of a recording in progress; called only by its picture.
+    let livePicture: (@MainActor (Recording) -> CGImage?)?
     let notice: RecorderModel.Notice?
     let recordings: [Recording]
     let details: (Recording) -> ClipDetails
@@ -161,6 +172,8 @@ package struct MenuPanel: View {
     package init(
         capture: CaptureState,
         preview: CGImage? = nil,
+        live: (@MainActor () -> LiveCapture)? = nil,
+        livePicture: (@MainActor (Recording) -> CGImage?)? = nil,
         notice: RecorderModel.Notice? = nil,
         recordings: [Recording],
         details: @escaping (Recording) -> ClipDetails = { _ in ClipDetails() },
@@ -182,6 +195,8 @@ package struct MenuPanel: View {
         self.calendar = calendar
         self.capture = capture
         self.preview = preview
+        self.live = live
+        self.livePicture = livePicture
         self.notice = notice
         self.recordings = recordings
         self.details = details
@@ -201,9 +216,9 @@ package struct MenuPanel: View {
                 if showsPreferences {
                     PreferencesPane(update: update, settings: settings, actions: actions) { showsPreferences = false }
                 } else {
-                    CapturePane(
-                        state: capture, preview: preview, update: update, settings: settings, actions: actions,
-                        opensWindow: host == .menu
+                    LiveCapturePane(
+                        state: capture, preview: preview, live: live, update: update, settings: settings,
+                        actions: actions, opensWindow: host == .menu
                     ) { showsPreferences = true }
                 }
             }
@@ -229,7 +244,11 @@ package struct MenuPanel: View {
     }
 
     private var clips: [Clip] {
-        settings.sort.sorted(recordings).map { Clip(recording: $0, details: details($0), export: exporting($0), primary: primary) }
+        settings.sort.sorted(recordings).map { recording in
+            Clip(
+                recording: recording, details: details(recording), export: exporting(recording), primary: primary,
+                livePicture: recording.isInProgress ? livePicture.map { read in { read(recording) } } : nil)
+        }
     }
 
     /// The clips under their day headings, or as one flat list when sorted by length or size.
@@ -568,5 +587,54 @@ enum Format {
         if calendar.component(.year, from: day) != calendar.component(.year, from: now) { style = style.year() }
         style.timeZone = calendar.timeZone
         return day.formatted(style)
+    }
+}
+
+/// Says whether the window it is in is on screen: shown and not fully covered, minimised,
+/// on another Space or closed. The live preview is made only while one is.
+struct WindowVisibility: NSViewRepresentable {
+    let changed: @MainActor (Bool) -> Void
+
+    func makeNSView(context: Context) -> Reporter {
+        Reporter(changed: changed)
+    }
+
+    func updateNSView(_ view: Reporter, context: Context) {
+        view.changed = changed
+    }
+
+    final class Reporter: NSView {
+        var changed: @MainActor (Bool) -> Void
+        private var observer: NSObjectProtocol?
+        private var shown: Bool?
+
+        init(changed: @escaping @MainActor (Bool) -> Void) {
+            self.changed = changed
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("not used") }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            observer = nil
+            if let window {
+                observer = NotificationCenter.default.addObserver(
+                    forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.report() }
+                }
+            }
+            report()
+        }
+
+        private func report() {
+            let now = window.map { $0.occlusionState.contains(.visible) } ?? false
+            guard now != shown else { return }
+            shown = now
+            changed(now)
+        }
     }
 }

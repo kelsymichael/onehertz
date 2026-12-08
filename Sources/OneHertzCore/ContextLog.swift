@@ -42,6 +42,8 @@ public final class ContextLog: @unchecked Sendable {
     private let count: (CGEventType) -> UInt32
     private let titles: Bool
     private let frontWindowTitle: (pid_t) -> String?
+    /// The title last read and whose window it was, for a repeated frame of the same app.
+    private var lastTitle: (pid: pid_t, title: String?)?
 
     private static let counted: [CGEventType] = [.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel]
 
@@ -106,7 +108,17 @@ public final class ContextLog: @unchecked Sendable {
             clicks: delta(.leftMouseDown) + delta(.rightMouseDown),
             scrolls: delta(.scrollWheel),
             changed: changed,
-            title: titles ? front.flatMap { Self.cleaned(frontWindowTitle($0.processIdentifier)) } : nil)
+            title: titles ? front.flatMap { title(of: $0.processIdentifier, repeated: repeated) } : nil)
+    }
+
+    /// The front window's title. A repeated frame means the screen has not changed, so with
+    /// the same app in front the title has not either: the last one is kept instead of
+    /// asking the window server for every window on screen again.
+    private func title(of pid: pid_t, repeated: Bool) -> String? {
+        if repeated, let last = lastTitle, last.pid == pid { return last.title }
+        let title = Self.cleaned(frontWindowTitle(pid))
+        lastTitle = (pid, title)
+        return title
     }
 
     /// No surrounding spaces or newlines, at most `titleLimit` characters; nil when empty.

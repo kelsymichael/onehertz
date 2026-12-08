@@ -104,9 +104,12 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
 - Context: `context.jsonl`, one line per frame with the frontmost app, idle seconds, input
   counts and `changed`, about how many pixels changed since the previous frame
   (`ScreenChange`: the luma plane at every fourth pixel across and down, a change over
-  24/255; 0 for a repeat), and `title`, the front window's title (the frontmost app's
+  24/255; 0 for a repeat; the recorder keeps those samples of the last frame written,
+  1.8 MB at 5K, never the frame: a held frame is an 88 MB surface out of the capture
+  stream's pool), and `title`, the front window's title (the frontmost app's
   first named layer-0 window in the on-screen list, trimmed, at most 200 characters; for a
-  browser, the page title). No typed text or URLs. Titles are logged by default so the
+  browser, the page title; a repeated frame with the same app in front keeps the last
+  title rather than asking the window server again). No typed text or URLs. Titles are logged by default so the
   maintainer can see later what a clip was about; they stay in the recording's folder on
   this Mac and never go into anything shared (a share copy is only the picture; a summary
   for others names apps only). `ScreenRecorder.Options.logsWindowTitles` turns them off
@@ -205,7 +208,9 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   (`ScreenRecorder.Options.displayID`, kept in user defaults; the main display when the
   chosen one is away), "Every 1 second" (fixed: the product is named for 1 Hz) and Speed,
   the share-copy speed a click plays (60x unless changed). The preview card shows the
-  newest frame (`ScreenRecorder.preview()`, every 2 s) only while recording; at rest it is
+  newest frame (`ScreenRecorder.preview()`, every 2 s) only while recording, and is made
+  only while the window or the menu-bar panel is on screen (`WindowVisibility`, from the
+  window's occlusion state; a recording runs all day with both closed); at rest it is
   a drawing of the display, never a live capture. The gear (⌘,) swaps the left pane for
   `PreferencesPane`: Appearance (Auto / Light / Dark, `NSApp.appearance`), Open at Login
   (`SMAppService.mainApp`, only from an app bundle), Log window titles
@@ -234,7 +239,14 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   offscreen. `MenuView` reads `RecorderModel` and hands plain values to `MenuPanel`
   (`CaptureState`, `Clip`, `ClipDetails`, `MenuSettings`, `UpdateState`), so a tool can
   draw the whole window or any part in any state, clips under the pointer and Preferences
-  included. `RecorderModel` takes the library folder and a `UserDefaults` (a tool can draw
+  included. The values that change every second of a recording (`LiveCapture`: elapsed,
+  frames, size, the live preview) are the exception: `MenuView` passes closures (`live`,
+  `livePicture`) that only `LiveCapturePane` and the recording's `ClipPicture` call.
+  Observation redraws the view whose body read a value, so when `MenuView` read them, every
+  second re-sorted the clips and rebuilt the day sections and `UsageStats` for the whole
+  library. Keep per-second reads out of `MenuView` and `MenuPanel`;
+  `thePanelLeavesTheLiveValuesToTheViewsThatShowThem` checks the panel. `details(for:)`
+  only reads: a clip coming into view (`want`) is what keeps its picture in the cache. `RecorderModel` takes the library folder and a `UserDefaults` (a tool can draw
   the idle menu on a scratch library without touching the app's settings). `CopyMenu` in
   core describes the share menu as plain values. Both updaters map to one `UpdateStatus`.
   `MenuPanel` paints `windowBackgroundColor` itself: the menu-bar panel is clear glass on

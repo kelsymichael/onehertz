@@ -89,8 +89,12 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
     private var context: ContextLog?
     private var ticker: DispatchSourceTimer?
     private var latest = LatestFrame<CVReadOnlyPixelBuffer>()
-    /// The frame the last tick wrote, to measure how much the next fresh one changed.
-    private var previous: CVReadOnlyPixelBuffer?
+    /// Luma samples of the frame the last tick wrote, to measure how much the next fresh one
+    /// changed. Not the frame itself: that would keep a second full-size surface out of the
+    /// capture stream's pool.
+    private var change = ScreenChange.Samples()
+    /// True once `stop()` has begun: frames still arriving are not kept.
+    private var isStopping = false
     private var origin: CMTime?
     private var repeated = 0
     private var dropped = 0
@@ -202,8 +206,8 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
             let result = (self.stream, self.writer, interruption != nil)
             self.stream = nil
             self.writer = nil
-            latest = LatestFrame()
-            previous = nil
+            isStopping = true
+            releaseFrames()
             return result
         }
         guard let writer else { throw OneHertzError.writerFailed("the recorder was not running") }
@@ -234,6 +238,9 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
               status == .complete || status == .started,
               let buffer = CMSampleBufferGetImageBuffer(sampleBuffer)
         else { return }
+        // After a stop, a failure or an interruption nothing will write it: holding it would
+        // keep a full-size surface (88 MB at 5K) for as long as this recorder lives.
+        guard !isStopping, failure == nil, interruption == nil else { return }
         colourTags?.apply(to: buffer)
         // ScreenCaptureKit hands off this buffer on `queue`; once wrapped it is never mutated again.
         nonisolated(unsafe) let captured = buffer
@@ -247,6 +254,7 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
             self.interruption = error.localizedDescription
             self.ticker?.cancel()
             self.ticker = nil
+            self.releaseFrames()
             self.notify(error.localizedDescription)
         }
     }
@@ -283,17 +291,21 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
             if isRepeat { repeated += 1 }
             // A repeated frame changed nothing. A fresh one may still be the same picture
             // delivered again, so it is measured.
-            let changed: Int? = isRepeat ? 0 : previous.flatMap { old in
-                old.withUnsafeBuffer { old in buffer.withUnsafeBuffer { new in ScreenChange.pixels(between: old, and: new) } }
-            }
-            previous = buffer
+            let changed: Int? = isRepeat ? 0 : buffer.withUnsafeBuffer { change.update(with: $0) }
             try context?.record(frame: writer.frameCount - 1, at: writer.lastTime.seconds, repeated: isRepeat, changed: changed)
         } catch {
             failure = error.localizedDescription
             ticker?.cancel()
             ticker = nil
+            releaseFrames()
             notify(error.localizedDescription)
         }
+    }
+
+    /// Lets go of the newest frame and the change samples: nothing will write them.
+    private func releaseFrames() {
+        latest = LatestFrame()
+        change = ScreenChange.Samples()
     }
 
     private func notify(_ reason: String) {

@@ -120,7 +120,11 @@ package final class RecorderModel {
     @ObservationIgnored private var reading: Set<String> = []
     /// Failed reads by id: a recording gets three tries a launch.
     @ObservationIgnored private var failures: [String: Int] = [:]
-    private var previewTick = 0
+    @ObservationIgnored private var previewTick = 0
+    /// The day the list was last read on. The panel reads it, so it is drawn again when the
+    /// day turns: its "Today", "Yesterday" and the overview's days follow the date, and the
+    /// panel is otherwise drawn again only when what it shows changes.
+    private(set) var listedDay = Calendar.current.startOfDay(for: Date())
     /// Each closed recording's per-app time, by id, read when the overview is opened. A
     /// closed log never changes. In memory only.
     @ObservationIgnored private var appSums: [String: [SessionContext.App]] = [:]
@@ -300,7 +304,8 @@ package final class RecorderModel {
             alerts.armStopAlarm(after: RecordingWatch.alarmDelay, started: Date())
             clock = Task { [weak self] in
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(1))
+                    // The tolerance lets macOS wake for this together with the capture's own tick.
+                    try? await Task.sleep(for: .seconds(1), tolerance: .milliseconds(100))
                     guard !Task.isCancelled else { break }
                     self?.update()
                 }
@@ -368,13 +373,49 @@ package final class RecorderModel {
         bytes = (try? FileManager.default.attributesOfItem(atPath: folder.master.path)[.size] as? Int) ?? bytes
         previewTick += 1
         if previewTick % RecordingAlertText.checkEvery == 0 { checkAlerts() }
-        if previewTick % 2 == 1 {
-            Task {
-                let picture = await recorder.preview(maxWidth: Self.previewWidth)
-                // A stop may have landed while the picture was being made.
-                if phase == .recording { livePreview = picture }
-            }
+        if previewTick % 2 == 1 { makePreview() }
+        if Calendar.current.startOfDay(for: Date()) != listedDay { refresh() }
+    }
+
+    /// Takes a new live preview, only while the window or the menu-bar panel is on screen to
+    /// show it: a recording runs all day, mostly with both closed, and each picture converts a
+    /// full-size frame.
+    private func makePreview() {
+        guard phase == .recording, let recorder, !shownIn.isEmpty, !isMakingPreview else { return }
+        isMakingPreview = true
+        Task {
+            let picture = await recorder.preview(maxWidth: Self.previewWidth)
+            isMakingPreview = false
+            // A stop may have landed while the picture was being made.
+            if phase == .recording, self.recorder === recorder { livePreview = picture }
         }
+    }
+
+    /// Where the panel is on screen now: the window, the menu-bar panel, both or neither.
+    @ObservationIgnored private var shownIn: Set<MenuPanel.Host> = []
+    @ObservationIgnored private var isMakingPreview = false
+
+    /// The window or the menu-bar panel came on screen or went. Coming on screen while
+    /// recording takes a preview at once rather than at the next two-second tick.
+    package func setShown(_ host: MenuPanel.Host, _ shown: Bool) {
+        let wasShown = !shownIn.isEmpty
+        if shown { shownIn.insert(host) } else { shownIn.subtract([host]) }
+        if shown, !wasShown { makePreview() }
+        if shown, Calendar.current.startOfDay(for: Date()) != listedDay { refresh() }
+    }
+
+    /// The values that change every second of a recording. Read only by the views that show
+    /// them (through `MenuPanel`'s `live`), so these writes do not redraw the clips.
+    package var liveCapture: LiveCapture {
+        LiveCapture(
+            elapsed: elapsed, frames: progress.frames, bytes: bytes, droppedFrames: progress.droppedFrames,
+            preview: livePreview)
+    }
+
+    /// The live preview, for this app's own recording in progress; nothing for another one
+    /// (`hz record`).
+    package func livePicture(for recording: Recording) -> CGImage? {
+        recording.isInProgress && recording.folder == folder ? livePreview : nil
     }
 
     /// Pixels across for the live preview and clip pictures: twice the card's width.
@@ -400,20 +441,26 @@ package final class RecorderModel {
     // MARK: Recordings
 
     func refresh() {
-        recordings = RecordingLibrary.recordings(in: root, limit: .max, active: folder).map(withRecovered).map(withAway)
-        displays = Self.connectedDisplays()
-        loginItem = Self.currentLoginItem()
+        // Set only when changed: each set redraws the panel, and it is opened often.
+        let day = Calendar.current.startOfDay(for: Date())
+        if day != listedDay { listedDay = day }
+        let listed = RecordingLibrary.recordings(in: root, limit: .max, active: folder).map(withRecovered).map(withAway)
+        if listed != recordings { recordings = listed }
+        let connected = Self.connectedDisplays()
+        if connected != displays { displays = connected }
+        let login = Self.currentLoginItem()
+        if login != loginItem { loginItem = login }
         recoverUnclosed()
         lookAgainAtLiveRecordings()
         // Once the overview has been opened, its app totals follow the list.
         if appTotals != nil { readAppTotals() }
         measureAway()
-        let listed = Set(recordings.map(\.id))
-        for id in pictures.keys where !listed.contains(id) { pictures[id] = nil }
-        pictureUse.removeAll { !listed.contains($0) }
-        contextLines = contextLines.filter { listed.contains($0.key) }
-        contextRead.formIntersection(listed)
-        wanted.removeAll { !listed.contains($0) }
+        let ids = Set(recordings.map(\.id))
+        for id in pictures.keys where !ids.contains(id) { pictures[id] = nil }
+        pictureUse.removeAll { !ids.contains($0) }
+        contextLines = contextLines.filter { ids.contains($0.key) }
+        contextRead.formIntersection(ids)
+        wanted.removeAll { !ids.contains($0) }
         readDetails()
     }
 
@@ -422,22 +469,25 @@ package final class RecorderModel {
         NSApplication.shared.appearance = appearance.appearance
     }
 
-    /// The picture and context line a clip shows. This app's own recording in progress shows
-    /// the live preview; another one in progress (`hz record`) shows nothing yet.
+    /// The picture and context line a closed clip shows. A recording in progress has neither:
+    /// its live preview comes from `livePicture(for:)`, read by the picture alone, so the
+    /// preview's updates do not redraw every clip.
+    ///
+    /// Called for every clip each time the panel is drawn, so it only reads: a clip coming
+    /// into view (`want`) is what counts as using its picture.
     package func details(for recording: Recording) -> ClipDetails {
-        if recording.isInProgress {
-            return ClipDetails(picture: recording.folder == folder ? livePreview : nil, context: nil)
-        }
-        if pictures[recording.id] != nil {
-            pictureUse.removeAll { $0 == recording.id }
-            pictureUse.append(recording.id)
-        }
+        if recording.isInProgress { return ClipDetails() }
         return ClipDetails(picture: pictures[recording.id], context: contextLines[recording.id])
     }
 
     /// A clip came into view: read its picture and context if they are not in memory.
     package func want(_ recording: Recording) {
         let id = recording.id
+        // Shown again: the last to be dropped.
+        if pictures[id] != nil, pictureUse.last != id {
+            pictureUse.removeAll { $0 == id }
+            pictureUse.append(id)
+        }
         guard !recording.isInProgress, pictures[id] == nil || !contextRead.contains(id),
               !wanted.contains(id), !reading.contains(id), failures[id, default: 0] < Self.tries
         else { return }
@@ -561,14 +611,23 @@ package final class RecorderModel {
         guard !pending.isEmpty else { return }
         isMeasuringAway = true
         Task {
-            for recording in pending {
+            // Clips in view first, and each clip's picture starts as soon as its own time away
+            // is known, not after the whole library's.
+            while let recording = nextToMeasure() {
                 measuredAway[recording.id] = (try? await TimeAway.measure(folder: recording.folder)) ?? TimeAway.none
+                readDetails()
             }
             isMeasuringAway = false
-            recordings = recordings.map(withAway)
-            measureAway()
+            let measured = recordings.map(withAway)
+            if measured != recordings { recordings = measured }
             readDetails()
         }
+    }
+
+    /// The next closed recording whose time away is not known, one that came into view first.
+    private func nextToMeasure() -> Recording? {
+        let pending = recordings.filter { !$0.isInProgress && $0.summary != nil && measuredAway[$0.id] == nil }
+        return pending.first { wanted.contains($0.id) } ?? pending.first
     }
 
     /// Sums each closed recording's log by app, off the main actor, for the overview. Only

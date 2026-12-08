@@ -66,6 +66,22 @@ func screenChangeCountsWhatMovedAndIgnoresNoise(profile: MasterProfile) throws {
     #expect(ScreenChange.pixels(between: grey, and: smaller) == nil)
 }
 
+/// The recorder keeps samples of the last frame, not the frame: each update measures against
+/// the frame before and keeps the new one's samples, and a size change starts again.
+@Test(arguments: [MasterProfile.main444Ten, .main])
+func screenChangeSamplesFollowTheLastFrame(profile: MasterProfile) throws {
+    let grey = Fixtures.flat(red: 0.5, green: 0.5, blue: 0.5, for: profile)
+    let square = withSquare(grey, x: 100, y: 100, size: 40)
+    var samples = ScreenChange.Samples()
+    #expect(samples.update(with: grey) == nil)
+    #expect(samples.update(with: square) == 1600)
+    #expect(samples.update(with: square) == 0)
+    #expect(samples.update(with: grey) == 1600)
+    let smaller = Fixtures.flat(red: 0.5, green: 0.5, blue: 0.5, for: profile, width: 320, height: 180)
+    #expect(samples.update(with: smaller) == nil)
+    #expect(samples.update(with: smaller) == 0)
+}
+
 // MARK: The rule
 
 private typealias Second = TimeAway.Second

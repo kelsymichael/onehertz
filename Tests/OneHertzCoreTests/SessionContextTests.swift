@@ -76,6 +76,34 @@ private func lines(of url: URL) throws -> [[String: Any]] {
     #expect(asked.pids.isEmpty)
 }
 
+/// A repeated frame (the screen did not change) of the same app keeps the title last read,
+/// without asking the window server again; a fresh frame or another app asks.
+@Test func aRepeatedFrameOfTheSameAppKeepsTheLastTitle() throws {
+    final class Asked: @unchecked Sendable {
+        var count = 0
+        var answer: String?
+    }
+    let asked = Asked()
+    let log = try ContextLog(url: try Fixtures.newFolder().appendingPathComponent("context.jsonl"), titles: true,
+                             count: { _ in 0 }, frontWindowTitle: { _ in asked.count += 1; return asked.answer })
+    let me = NSRunningApplication.current
+
+    asked.answer = "First"
+    #expect(log.sample(frame: 0, at: 0, repeated: true, front: me).title == "First")
+    #expect(asked.count == 1)
+    asked.answer = "Second"
+    #expect(log.sample(frame: 1, at: 1, repeated: true, front: me).title == "First")
+    #expect(asked.count == 1)
+    #expect(log.sample(frame: 2, at: 2, repeated: false, front: me).title == "Second")
+    #expect(asked.count == 2)
+
+    // Another app in front is asked even on a repeat.
+    let other = try #require(NSWorkspace.shared.runningApplications.first { $0.processIdentifier != me.processIdentifier })
+    asked.answer = "Other"
+    #expect(log.sample(frame: 3, at: 3, repeated: true, front: other).title == "Other")
+    #expect(asked.count == 3)
+}
+
 @Test func withTitlesOffNoTitleIsAskedOrWritten() throws {
     final class Asked: @unchecked Sendable { var count = 0 }
     let asked = Asked()

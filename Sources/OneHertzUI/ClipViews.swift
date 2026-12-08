@@ -25,15 +25,19 @@ package struct Clip {
     package let export: (kind: RecordingLibrary.Copy.Kind, fraction: Double)?
     /// The copy the play button opens: a share copy at the chosen speed.
     package let primary: RecordingLibrary.Copy.Kind
+    /// The live preview of a recording in progress, read by its picture alone.
+    let livePicture: (@MainActor () -> CGImage?)?
 
     package init(
         recording: Recording, details: ClipDetails = ClipDetails(),
-        export: (kind: RecordingLibrary.Copy.Kind, fraction: Double)? = nil, primary: RecordingLibrary.Copy.Kind = .standard
+        export: (kind: RecordingLibrary.Copy.Kind, fraction: Double)? = nil, primary: RecordingLibrary.Copy.Kind = .standard,
+        livePicture: (@MainActor () -> CGImage?)? = nil
     ) {
         self.recording = recording
         self.details = details
         self.export = export
         self.primary = primary
+        self.livePicture = livePicture
     }
 
     package static let shareHelp = "Share: other speeds, and full-size copies"
@@ -272,7 +276,7 @@ struct ClipCard: View {
         // larger than the frame, and badges placed with it were pushed past the edges and cut off.
         Color.clear
             .frame(height: ClipCard.pictureHeight)
-            .overlay { ClipPicture(image: clip.details.picture) }
+            .overlay { ClipPicture(image: clip.details.picture, live: clip.livePicture) }
             .clipped()
             // The dimming and the play mark sit under the badge and buttons and take no
             // clicks, so Share and Show in Finder stay clickable, a copy in progress included.
@@ -347,7 +351,7 @@ struct ClipRow: View {
     var body: some View {
         HStack(spacing: 10) {
             ZStack {
-                ClipPicture(image: clip.details.picture)
+                ClipPicture(image: clip.details.picture, live: clip.livePicture)
                 if let export = clip.export {
                     Color.black.opacity(0.45)
                     ProgressView(value: export.fraction)
@@ -415,8 +419,12 @@ struct ClipRow: View {
 /// A recording's picture, or a dark blank while it loads.
 struct ClipPicture: View {
     let image: CGImage?
+    /// Reads the live preview, here rather than in the panel, so a new one redraws this
+    /// picture alone.
+    var live: (@MainActor () -> CGImage?)? = nil
 
     var body: some View {
+        let image = live?() ?? self.image
         ZStack {
             Rectangle().fill(Palette.blank)
             if let image {

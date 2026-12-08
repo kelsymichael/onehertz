@@ -6,6 +6,26 @@ the source but not yet in a download are listed under Unreleased.
 
 ## Unreleased
 
+## 0.7.2 (alpha), 2026-12-07
+
+- **Lighter while it records.** Every second of a recording, OneHertz redrew its whole
+  window to move the clock on: it sorted every clip, regrouped them by day and added up
+  the overview again. Now only the clock, the counts and the preview are redrawn, so a
+  long library costs nothing extra while you record.
+- **The live preview is made only when you can see it.** The newest frame was converted
+  for the preview every two seconds of a recording, even with the window and the menu
+  closed. It now waits until one of them is on screen, and shows a fresh frame as soon as
+  it is.
+- **Less memory while recording.** To measure how much of the screen changed each second,
+  OneHertz held on to the previous full-size frame as well as the newest one. It now keeps
+  only the samples it compares, about 2 MB on a 5K display, which took the recorder's
+  memory down by about a sixth in a two-minute test. A recording also lets go of its last
+  frame as soon as it stops or fails.
+- **Clip pictures come sooner after launch.** A clip's picture waited until the time away
+  in every recording had been measured. Each picture now starts as soon as its own clip is
+  measured, the clips you can see first. Pictures you have scrolled past are the ones let
+  go when many are loaded, no longer the newest.
+
 ## 0.7.1 (alpha), 2026-12-07
 
 - **The notice about notifications goes away once you allow them.** While recording,
