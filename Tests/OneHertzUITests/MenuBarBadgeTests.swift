@@ -67,4 +67,27 @@ import Testing
             _ = try bitmap(of: badge.image)
         }
     }
+
+    // MARK: The font
+
+    /// A new monospaced system font at every draw is what ended three recordings: AppKit
+    /// returns nil for one now and then when nothing holds the last, and Core Text raises
+    /// past every handler on the nil (research/2026-12-09/menu-bar-font).
+    @Test func theItemKeepsOneFontForTheLifeOfTheApp() throws {
+        let first = try #require(MenuBarBadge.font)
+        for _ in 0..<1_000 { #expect(MenuBarBadge.font === first) }
+    }
+
+    @Test func noSwiftSourceAsksAppKitForTheMonospacedSystemFont() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let walker = FileManager.default.enumerator(at: root.appendingPathComponent("Sources"), includingPropertiesForKeys: nil)
+        let files = (walker?.allObjects as? [URL] ?? []).filter { $0.pathExtension == "swift" }
+        #expect(files.count > 20)
+        for file in files {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            for line in text.split(separator: "\n") where line.contains(".monospaced" + "SystemFont(") {
+                #expect(line.trimmingCharacters(in: .whitespaces).hasPrefix("//"), "\(file.lastPathComponent): use HeldFont: \(line)")
+            }
+        }
+    }
 }

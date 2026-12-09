@@ -48,9 +48,17 @@ package struct MenuView: View {
         return settings
     }
 
-    private var capture: CaptureState {
+    private var capture: CaptureState { model.captureState }
+
+    private var actions: MenuActions { .wired(to: model, host: host) }
+}
+
+extension RecorderModel {
+    /// What the capture pane shows, as a plain value. The menu-bar panel and the workspace
+    /// both read it here.
+    var captureState: CaptureState {
         let phase: CaptureState.Phase =
-            switch model.phase {
+            switch self.phase {
             case .idle: .ready
             case .starting: .starting
             case .recording: .recording
@@ -58,23 +66,36 @@ package struct MenuView: View {
             }
         return CaptureState(
             phase: phase,
-            canToggle: model.phase != .starting && model.phase != .stopping && !model.updater.isRestarting,
-            displays: model.displays, display: model.recordedDisplay)
+            canToggle: self.phase != .starting && self.phase != .stopping && !updater.isRestarting,
+            displays: displays, display: recordedDisplay)
     }
+}
 
-    private var actions: MenuActions {
+extension MenuActions {
+    /// Every button wired to the model. The menu-bar panel and the workspace both call this,
+    /// so the two cannot drift; each view uses the closures it has buttons for. `host` picks
+    /// which of the two overview settings `setShowsOverview` keeps.
+    @MainActor
+    static func wired(to model: RecorderModel, host: MenuPanel.Host) -> MenuActions {
         var actions = MenuActions()
         actions.toggleRecording = { model.toggle() }
         actions.chooseDisplay = { model.chooseDisplay($0) }
         actions.play = { model.play($0, $1) }
+        actions.make = { model.make($0, $1) }
         actions.reveal = { model.reveal($0) }
+        actions.showInFinderToDelete = { model.showInFinderToDelete($0) }
+        actions.copyPath = { model.copyPath($0) }
         actions.appear = { model.want($0) }
+        actions.disappear = { model.unwant($0) }
+        actions.wantContext = { model.wantContext($0) }
         actions.openFolder = { model.openFolder() }
         actions.openWindow = { model.showWindow() }
         actions.wantOverview = { model.readAppTotals() }
         actions.setShowsOverview = { open in
             if host == .menu { model.overviewOpenInMenu = open } else { model.overviewOpenInWindow = open }
         }
+        actions.setShowsSidebar = { model.workspaceShowsSidebar = $0 }
+        actions.setShowsInspector = { model.workspaceShowsInspector = $0 }
         actions.quit = { NSApplication.shared.terminate(nil) }
         actions.openScreenRecordingSettings = { model.openScreenRecordingSettings() }
         actions.dismissNotice = { model.dismissNotice() }
@@ -83,6 +104,8 @@ package struct MenuView: View {
         actions.setChecksAutomatically = { model.releaseUpdater.checksAutomatically = $0 }
         actions.setAppearance = { model.appearance = $0 }
         actions.setLogsWindowTitles = { model.logsWindowTitles = $0 }
+        actions.setShowsInDock = { model.setShowsInDock($0) }
+        actions.setShowsInMenuBar = { model.setShowsInMenuBar($0) }
         actions.setLayout = { model.clipLayout = $0 }
         actions.setSort = { model.clipSort = $0 }
         actions.update = model.updateActions
@@ -96,9 +119,22 @@ package struct MenuActions {
     package var toggleRecording: @MainActor () -> Void = {}
     package var chooseDisplay: @MainActor (UInt32) -> Void = { _ in }
     package var play: @MainActor (Recording, RecordingLibrary.Copy.Kind) -> Void = { _, _ in }
+    /// Makes the copy of this kind without opening it, if there is none and none of this
+    /// recording is being made. The workspace's Export.
+    package var make: @MainActor (Recording, RecordingLibrary.Copy.Kind) -> Void = { _, _ in }
     package var reveal: @MainActor (Recording) -> Void = { _ in }
+    /// Shows the recording's folder in Finder, selected, so the person can delete it there.
+    /// OneHertz never deletes or moves a file itself.
+    package var showInFinderToDelete: @MainActor (Recording) -> Void = { _ in }
+    /// Puts the path of the recording's master on the pasteboard.
+    package var copyPath: @MainActor (Recording) -> Void = { _ in }
     /// A clip came into view: its picture and context are read then, not for the whole library.
     package var appear: @MainActor (Recording) -> Void = { _ in }
+    /// A clip went out of view: a picture it asked for and has not got yet can wait.
+    package var disappear: @MainActor (Recording) -> Void = { _ in }
+    /// A search is looking at this clip: its context line (never its picture) is read, so
+    /// the search can match it. Asked for each clip while the search field is not empty.
+    package var wantContext: @MainActor (Recording) -> Void = { _ in }
     package var openFolder: @MainActor () -> Void = {}
     /// Opens the same controls in a window that can be moved, resized and kept open.
     package var openWindow: @MainActor () -> Void = {}
@@ -110,12 +146,17 @@ package struct MenuActions {
     package var setChecksAutomatically: @MainActor (Bool) -> Void = { _ in }
     package var setAppearance: @MainActor (AppearanceChoice) -> Void = { _ in }
     package var setLogsWindowTitles: @MainActor (Bool) -> Void = { _ in }
+    package var setShowsInDock: @MainActor (Bool) -> Void = { _ in }
+    package var setShowsInMenuBar: @MainActor (Bool) -> Void = { _ in }
     package var setLayout: @MainActor (ClipLayout) -> Void = { _ in }
     package var setSort: @MainActor (ClipSort) -> Void = { _ in }
     /// The overview's details came into view: the per-app totals are read then.
     package var wantOverview: @MainActor () -> Void = {}
     /// Opens or closes the overview's details above the clips.
     package var setShowsOverview: @MainActor (Bool) -> Void = { _ in }
+    /// The workspace's sidebar and inspector shown or hidden (kept between launches).
+    package var setShowsSidebar: @MainActor (Bool) -> Void = { _ in }
+    package var setShowsInspector: @MainActor (Bool) -> Void = { _ in }
     package var update = UpdateActions()
 
     package init() {}
@@ -244,11 +285,7 @@ package struct MenuPanel: View {
     }
 
     private var clips: [Clip] {
-        settings.sort.sorted(recordings).map { recording in
-            Clip(
-                recording: recording, details: details(recording), export: exporting(recording), primary: primary,
-                livePicture: recording.isInProgress ? livePicture.map { read in { read(recording) } } : nil)
-        }
+        Clip.list(recordings, sort: settings.sort, details: details, exporting: exporting, primary: primary, livePicture: livePicture)
     }
 
     /// The clips under their day headings, or as one flat list when sorted by length or size.
@@ -323,22 +360,7 @@ struct ClipsPane: View {
                             stats: overview.stats, apps: overview.apps, calendar: overview.calendar, isOpen: showsOverview,
                             toggle: { actions.setShowsOverview(!showsOverview) }, want: actions.wantOverview)
                         ForEach(sections) { section in
-                            if let title = section.title {
-                                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                    Text(title).font(.callout.weight(.semibold))
-                                    Text(section.total ?? "")
-                                        .font(.caption)
-                                        .monospacedDigit()
-                                        .foregroundStyle(.secondary)
-                                }
-                                .padding(.horizontal, 2)
-                                .padding(.top, 14)
-                                .padding(.bottom, 6)
-                                .accessibilityElement(children: .combine)
-                                .accessibilityAddTraits(.isHeader)
-                            } else {
-                                Color.clear.frame(height: 10)
-                            }
+                            SectionHeading(section: section)
                             clips(in: section)
                         }
                     }
@@ -371,30 +393,13 @@ struct ClipsPane: View {
                 }
             }
             // A slim row under the day's clips, so a lone tile never takes a card's room.
-            if !section.folded.isEmpty { fold(section, isUnfolded) }
-        }
-    }
-
-    /// The row that stands for a day's short clips, and puts them back when they are out.
-    private func fold(_ section: ClipSection, _ isUnfolded: Bool) -> some View {
-        Button {
-            guard let day = section.day else { return }
-            unfolded = isUnfolded ? unfolded.subtracting([day]) : unfolded.union([day])
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: isUnfolded ? "chevron.up" : "square.stack")
-                Text(isUnfolded ? "Hide \(section.foldTitle)" : section.foldTitle)
-                    .lineLimit(1)
+            if !section.folded.isEmpty {
+                FoldRow(section: section, isUnfolded: isUnfolded) {
+                    guard let day = section.day else { return }
+                    unfolded = isUnfolded ? unfolded.subtracting([day]) : unfolded.union([day])
+                }
             }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity)
-            .frame(height: 28)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.well.opacity(0.6)))
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
-        .buttonStyle(.plain)
-        .help(isUnfolded ? ClipSection.hideHelp : ClipSection.showHelp)
     }
 
     private func actions(for clip: Clip) -> ClipActions {
@@ -523,7 +528,7 @@ struct LayoutSwitch: View {
     }
 }
 
-private struct NoticeCard: View {
+struct NoticeCard: View {
     let notice: RecorderModel.Notice
     let actions: MenuActions
 

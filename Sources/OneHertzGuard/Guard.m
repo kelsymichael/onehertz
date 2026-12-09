@@ -12,3 +12,7 @@ NSException *_Nullable OHZCatching(NS_NOESCAPE void (^work)(void)) {
                                      userInfo:nil];
     }
 }
+
+NSFont *_Nullable OHZMonospacedSystemFont(CGFloat size, NSFontWeight weight) {
+    return [NSFont monospacedSystemFontOfSize:size weight:weight];
+}

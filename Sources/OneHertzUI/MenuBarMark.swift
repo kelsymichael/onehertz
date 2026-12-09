@@ -39,7 +39,10 @@ package struct MenuBarBadge: Equatable, Sendable {
     // item 5 pt narrower every few seconds. One non-template image keeps the red dot, a
     // fixed width, and colours that its drawing handler picks for the menu bar's light or
     // dark appearance each time the item is drawn.
-    static var font: NSFont { .monospacedSystemFont(ofSize: 12, weight: .medium) }
+    /// One font for the life of the app, and nil when AppKit has none to give: asking for a
+    /// new one at every draw is what made the app quit mid-recording (`HeldFont`).
+    static let heldFont = HeldFont(monospacedOfSize: 12, weight: .medium)
+    static var font: NSFont? { heldFont.value }
     static let height: CGFloat = 18
     static let dotSize: CGFloat = 7
     static let gap: CGFloat = 5
@@ -68,11 +71,15 @@ package struct MenuBarBadge: Equatable, Sendable {
     /// app quit mid-recording (research/2026-12-04/quit-while-recording). The item is
     /// redrawn every second of a recording, so its text is measured and drawn under
     /// `Guarded`: when that fails the item keeps a fixed width and shows its dot alone
-    /// until the next redraw.
+    /// until the next redraw. `Guarded` did not stop the third quit (2026-12-09): the raise
+    /// came from a nil font, which is why the font is `heldFont` and no text is laid out
+    /// without one.
     func image(typesetter: Typesetter) -> NSImage {
+        let font = Self.font
         func measured(_ string: String) -> CGFloat? {
-            try? Guarded.run("measuring the menu-bar item") {
-                typesetter.size(NSAttributedString(string: string, attributes: [.font: Self.font])).width
+            guard let font else { return nil }
+            return try? Guarded.run("measuring the menu-bar item") {
+                typesetter.size(NSAttributedString(string: string, attributes: [.font: font])).width
             }
         }
         let longest = text.count >= Self.minimumText.count ? text : Self.minimumText
@@ -91,8 +98,9 @@ package struct MenuBarBadge: Equatable, Sendable {
             let dotRect = NSRect(
                 x: Self.padding, y: (rect.height - Self.dotSize) / 2, width: Self.dotSize, height: Self.dotSize)
             NSBezierPath(ovalIn: dotRect).fill()
+            guard let font else { return true }
             try? Guarded.run("drawing the menu-bar item") {
-                let drawn = NSAttributedString(string: text, attributes: [.font: Self.font, .foregroundColor: NSColor.labelColor])
+                let drawn = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.labelColor])
                 let line = typesetter.size(drawn)
                 // Centred in its slot, so "Rec" sits in the middle of the room kept for "0:00".
                 let x = dotRect.maxX + Self.gap + ((textWidth - line.width) / 2).rounded()

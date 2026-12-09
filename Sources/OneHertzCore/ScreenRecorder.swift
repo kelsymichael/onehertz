@@ -30,6 +30,10 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
     public struct Options: Sendable {
         /// The display to record. Nil records the main display.
         public var displayID: CGDirectDisplayID?
+        /// The display's name as the person saw it ("Built-in Display"), kept in `session.json`
+        /// as metadata only. Nil writes none. It can name a person's own device, so it stays in
+        /// the recording's folder and never goes into anything shared.
+        public var displayName: String?
         public var quality = 0.75
         public var showsCursor = true
         public var recordsContext = true
@@ -45,6 +49,8 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
         public var version: String
         public var started: Date
         public var displayID: UInt32
+        /// Nil in recordings made before it was kept, and when the caller gave none.
+        public var displayName: String?
         public var width: Int
         public var height: Int
         public var scale: Double
@@ -147,8 +153,8 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
                 url: folder.master,
                 settings: .init(width: width, height: height, profile: profile, quality: options.quality))
             let session = Session(
-                version: OneHertz.version, started: Date(), displayID: id, width: width, height: height,
-                scale: scale, profile: profile, quality: options.quality,
+                version: OneHertz.version, started: Date(), displayID: id, displayName: options.displayName,
+                width: width, height: height, scale: scale, profile: profile, quality: options.quality,
                 colour: profile.colourTags.map { "\($0.primaries) / \($0.transfer) / \($0.matrix), full range" }
                     ?? "unverified: as tagged by the capture stream")
             try folder.writeNew(session, to: folder.session)

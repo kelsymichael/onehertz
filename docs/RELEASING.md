@@ -63,6 +63,22 @@ All of this lives in your keychain or in `.local/`, which git ignores.
 The first time `codesign`, `generate_keys` or `sign_update` use a key, macOS asks whether
 to allow it. Choose Always Allow.
 
+A worktree or the export folder has no `.local/`. There, environment variables take the
+place of its files:
+
+| Variable | Stands in for |
+|---|---|
+| `ONEHERTZ_RELEASE_IDENTITY` | `.local/release-identity` |
+| `ONEHERTZ_PUBLIC_REPO` | `.local/public-repo` |
+| `ONEHERTZ_PRIVATE_WORDS_FILE` | the path of `.local/private-words` |
+
+The identity can come straight from the keychain:
+
+```sh
+ONEHERTZ_RELEASE_IDENTITY="$(security find-identity -v -p codesigning \
+  | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -1)"
+```
+
 ## Each release
 
 1. **Version and notes.** Raise `OneHertz.version` in `Sources/OneHertzCore/OneHertz.swift`
@@ -72,13 +88,21 @@ to allow it. Choose Always Allow.
 2. **Publish the source**, so the release's tag points at the code it was built from:
 
    ```sh
-   script/export_public.sh ../onehertz-public-<version> \
+   script/export_public.sh dist/public-<version> \
      --author "Your Name <id+login@users.noreply.github.com>" \
      --onto https://github.com/<owner>/onehertz.git
    ```
 
-   Read what the new commit changes, then push it from that folder.
+   The export lands in this checkout's `dist/`, which git ignores, beside the release
+   folders, so a new folder per release does not pile up next to the checkout. Read what
+   the new commit changes, then push it from that folder. Push before step 4, so the
+   release's tag lands on this commit. If you keep a clone of the public repository for
+   reading, such as `../onehertz-public`, bring it up to date afterwards with
+   `git -C ../onehertz-public pull --ff-only`; it is never exported into.
 3. **Build.** Run `script/release.sh` in the private checkout, with no uncommitted edits.
+   It reads its settings from `.local/` there. It can also run in a worktree or in the
+   export folder, which holds the same files; there, pass the settings as environment
+   variables (see above). Notarization takes a few minutes.
    It builds the app with the feed URL and public key in its Info.plist, checks that no
    path from your Mac is inside it, makes the disk image with its window
    (`script/make_dmg.sh`) and signs it, waits for Apple's
@@ -88,8 +112,10 @@ to allow it. Choose Always Allow.
 4. **Publish.** Run the two `gh` commands it prints: one makes a draft release with the
    three files and your notes, the other makes it the latest once you have read it. Never
    mark a release as a pre-release: `latest` skips those, and so would every update check.
-5. **Check.** In the previous release, a check for updates offers the new version. (0.2.0 is
-   the first release with updates, so there is no older copy to try it from.)
+5. **Check.** `releases/latest/download/appcast.xml` names the new version, and the
+   downloaded `OneHertz.dmg` matches the `OneHertz.dmg.sha256` in the release folder. In
+   the previous release, a check for updates offers the new version. (0.2.0 is the first
+   release with updates, so there is no older copy to try it from.)
 
 ## The disk image window
 

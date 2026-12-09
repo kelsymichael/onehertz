@@ -38,7 +38,7 @@ struct OverviewStrip: View {
                         .accessibilityElement(children: .combine)
                     }
                     Spacer(minLength: 0)
-                    Bars(
+                    OverviewBars(
                         values: stats.days.map(\.seconds), labels: nil,
                         help: stats.days.map { "\(Self.dayName($0.start, calendar)): \(UsageStats.duration($0.seconds))" },
                         highlight: stats.days.count - 1, height: 26)
@@ -66,61 +66,7 @@ struct OverviewStrip: View {
     }
 
     private var details: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(Self.totals(stats))
-                .font(.caption)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            section("Time of day") {
-                Bars(
-                    values: stats.hours,
-                    labels: (0..<24).map { $0 % 6 == 0 ? Self.hourName($0) : "" },
-                    help: (0..<24).map { "\(Self.hourName($0)): \(UsageStats.duration(stats.hours[$0]))" },
-                    highlight: stats.busiestHour, height: 36)
-            }
-            section("Apps in front") {
-                if let apps {
-                    if apps.isEmpty {
-                        Text(Self.noApps).font(.callout).foregroundStyle(.secondary)
-                    } else {
-                        let most = Double(apps.first?.seconds ?? 1)
-                        VStack(spacing: 5) {
-                            ForEach(Array(apps.prefix(Self.appCount).enumerated()), id: \.offset) { _, app in
-                                HStack(spacing: 8) {
-                                    Text(app.name)
-                                        .lineLimit(1)
-                                        .frame(width: 84, alignment: .leading)
-                                    GeometryReader { room in
-                                        RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                            .fill(Palette.length.opacity(0.75))
-                                            .frame(width: max(2, room.size.width * Double(app.seconds) / max(1, most)))
-                                            .frame(maxHeight: .infinity, alignment: .center)
-                                    }
-                                    .frame(height: 8)
-                                    Text(UsageStats.duration(Double(app.seconds)))
-                                        .monospacedDigit()
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 70, alignment: .trailing)
-                                }
-                                .font(.callout)
-                            }
-                        }
-                    }
-                } else {
-                    Text(Self.readingApps).font(.callout).foregroundStyle(.secondary)
-                }
-            }
-        }
-    }
-
-    private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            content()
-        }
+        OverviewDetails(stats: stats, apps: apps, calendar: calendar, style: .panel)
     }
 
     static let readingApps = "Reading the recordings' logs…"
@@ -177,41 +123,5 @@ struct OverviewStrip: View {
             lines.append("  apps in front: \(readingApps)")
         }
         return lines
-    }
-}
-
-/// A row of bars, the tallest at full height, with a name under some of them when given.
-private struct Bars: View {
-    let values: [Double]
-    let labels: [String]?
-    let help: [String]
-    let highlight: Int?
-    let height: CGFloat
-
-    var body: some View {
-        let most = max(values.max() ?? 0, 1)
-        HStack(alignment: .bottom, spacing: 3) {
-            ForEach(values.indices, id: \.self) { index in
-                VStack(spacing: 3) {
-                    RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(values[index] > 0 ? Palette.length.opacity(index == highlight ? 1 : 0.6) : Palette.well)
-                        .frame(height: values[index] > 0 ? max(3, height * values[index] / most) : 2)
-                        .frame(height: height, alignment: .bottom)
-                    if let labels {
-                        Text(labels[index])
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                            .fixedSize()
-                            .frame(height: 11)
-                            .frame(maxWidth: 4)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .help(help[index])
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(help[index])
-            }
-        }
     }
 }

@@ -181,9 +181,13 @@ enum Snapshots {
             settings: MenuSettings(playSpeed: .x120, loginItem: .off, checksAutomatically: false, layout: .list), now: liveNow)))
 
         // Preferences, behind the gear.
+        // (here in the Dock and the menu bar; the workspace's Preferences scene has the menu
+        // bar alone, whose checkbox cannot be turned off.)
+        var inBoth = releaseSettings
+        inBoth.presence = Presence(showsInDock: true, showsInMenuBar: true)
         scenes.append(panelScene("panel-preferences", MenuPanel(
             capture: ready, recordings: list, details: details, update: UpdateState(status: .upToDate),
-            settings: releaseSettings, showsPreferences: true)))
+            settings: inBoth, showsPreferences: true)))
 
         // A first launch: nothing recorded, permission missing, one display, a dev build.
         let first = CaptureState(phase: .ready, displays: [displays[0]], display: displays[0])
@@ -213,6 +217,69 @@ enum Snapshots {
         scenes.append(Scene(
             name: "menu-bar-item", view: AnyView(strip),
             labels: badges.map { "item: \($0.text); VoiceOver: \($0.spoken)" }))
+
+        // The workspace window in its three layouts, the second clip selected: every column,
+        // the inspector hidden (the selection bar under the clips), the sidebar hidden too
+        // (the compact strip under the toolbar).
+        let workspaceSettings = MenuSettings(playSpeed: .x120, loginItem: .on, checksAutomatically: true)
+        let layouts: [(String, WorkspaceLayout)] = [
+            ("workspace-all", WorkspaceLayout(showsSidebar: true, showsInspector: true)),
+            ("workspace-bar", WorkspaceLayout(showsSidebar: true, showsInspector: false)),
+            ("workspace-strip", WorkspaceLayout(showsSidebar: false, showsInspector: false)),
+        ]
+        func workspaceScene(
+            _ name: String, layout: WorkspaceLayout = WorkspaceLayout(), capture: CaptureState = ready,
+            recordings: [Recording] = list, details: @escaping (Recording) -> ClipDetails = details,
+            settings: MenuSettings = workspaceSettings, initial: WorkspacePanel.Initial = WorkspacePanel.Initial(selected: list[1].id),
+            notice: RecorderModel.Notice? = nil, preview: CGImage? = nil, now: Date = today,
+            width: CGFloat = WorkspaceMetrics.defaultWidth, height: CGFloat = WorkspaceMetrics.defaultHeight,
+            exporting: @escaping (Recording) -> (kind: RecordingLibrary.Copy.Kind, fraction: Double)? = { _ in nil }
+        ) {
+            let workspace = WorkspacePanel(
+                capture: capture, preview: preview, notice: notice, recordings: recordings, details: details,
+                exporting: exporting, update: UpdateState(status: .upToDate),
+                settings: settings, layout: layout, initial: initial, now: now)
+            scenes.append(Scene(
+                name: name,
+                view: AnyView(workspace.frame(width: width, height: height)),
+                labels: workspace.labels))
+        }
+        for (name, layout) in layouts { workspaceScene(name, layout: layout) }
+
+        // The states around the three layouts: nothing selected, a filter that matches, one
+        // that matches nothing, a recording in progress, Preferences, a first launch, the list.
+        workspaceScene("workspace-none", initial: WorkspacePanel.Initial())
+        workspaceScene("workspace-none-bar", layout: WorkspaceLayout(showsInspector: false), initial: WorkspacePanel.Initial())
+        workspaceScene("workspace-filter", initial: WorkspacePanel.Initial(selected: list[1].id, query: "figma"))
+        workspaceScene("workspace-filter-none", initial: WorkspacePanel.Initial(query: "zzz"))
+        workspaceScene(
+            "workspace-recording", capture: recording, recordings: [live] + list.prefix(5), details: withLive,
+            settings: MenuSettings(playSpeed: .x120, loginItem: .off, checksAutomatically: false),
+            initial: WorkspacePanel.Initial(selected: live.id), preview: preview, now: liveNow,
+            exporting: { $0.id == making ? (kind: .share(speed: .x120, height: 1080), fraction: 0.4) : nil })
+        workspaceScene("workspace-preferences", initial: WorkspacePanel.Initial(selected: list[1].id, showsPreferences: true))
+        workspaceScene(
+            "workspace-empty", capture: first, recordings: [], initial: WorkspacePanel.Initial(),
+            notice: RecorderModel.Notice(
+                text: "OneHertz needs permission to record the screen. Allow OneHertz in System Settings › Privacy & Security, then quit OneHertz and open it again.",
+                needsPermission: true))
+        var listSettings = workspaceSettings
+        listSettings.layout = .list
+        workspaceScene("workspace-list", settings: listSettings, initial: WorkspacePanel.Initial(selected: list[1].id, hovered: list[2].id))
+
+        // The window at awkward widths, a clip selected, 600 pt tall: no sidebar and no
+        // inspector (toolbar, strip and bar all at their narrowest at the minimum), the
+        // inspector hidden with the sidebar shown, and every column at the minimum.
+        let compact = WorkspaceLayout(showsSidebar: false, showsInspector: false)
+        let minimum = WorkspaceMetrics.centreMinimumWidth
+        for width in [minimum, 480, 540, 640, 760] {
+            workspaceScene("workspace-w\(Int(width))", layout: compact, width: width, height: 600)
+        }
+        let barOnly = WorkspaceLayout(showsSidebar: true, showsInspector: false)
+        let barMinimum = WorkspaceMetrics.sidebarWidth + minimum
+        workspaceScene("workspace-bar-min", layout: barOnly, width: barMinimum, height: 600)
+        workspaceScene("workspace-bar-900", layout: barOnly, width: 900, height: 600)
+        workspaceScene("workspace-all-min", width: WorkspaceMetrics.minimumWidth, height: 600)
         return scenes
     }
 

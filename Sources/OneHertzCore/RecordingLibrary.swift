@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// A recording found on disk.
 public struct Recording: Identifiable, Sendable, Equatable {
@@ -11,6 +12,8 @@ public struct Recording: Identifiable, Sendable, Equatable {
     public let isInProgress: Bool
     /// The kinds of playback copy beside the master that can be played as they are.
     public let playable: Set<RecordingLibrary.Copy.Kind>
+    /// The newest playable file of each of those kinds, found by the same listing.
+    public let playableURLs: [RecordingLibrary.Copy.Kind: URL]
     /// When the master was created, which is when the recording started.
     public let created: Date?
     /// The time away its share copies leave out, once it has been measured.
@@ -18,13 +21,15 @@ public struct Recording: Identifiable, Sendable, Equatable {
 
     public init(
         folder: SessionFolder, summary: ScreenRecorder.Summary?, bytes: Int, isInProgress: Bool,
-        playable: Set<RecordingLibrary.Copy.Kind>, created: Date?, away: TimeAway? = nil
+        playable: Set<RecordingLibrary.Copy.Kind>, created: Date?, away: TimeAway? = nil,
+        playableURLs: [RecordingLibrary.Copy.Kind: URL] = [:]
     ) {
         self.folder = folder
         self.summary = summary
         self.bytes = bytes
         self.isInProgress = isInProgress
         self.playable = playable
+        self.playableURLs = playableURLs
         self.created = created
         self.away = away
     }
@@ -60,11 +65,18 @@ public enum RecordingLibrary {
             let modified = attributes[.modificationDate] as? Date
             let live = folder == active
                 || (summary == nil && modified.map { now.timeIntervalSince($0) < liveWindow } == true)
-            let playable = Set(copies(in: folder).filter(\.isPlayable).map(\.kind))
+            // One listing, one examination of each copy: the kinds and their files both come from it.
+            var urls: [Copy.Kind: URL] = [:]
+            var newest: [Copy.Kind: Int] = [:]
+            for copy in copies(in: folder) where copy.isPlayable && copy.attempt > (newest[copy.kind] ?? 0) {
+                newest[copy.kind] = copy.attempt
+                urls[copy.kind] = copy.url
+            }
+            let playable = Set(urls.keys)
             found.append(Recording(
                 folder: folder, summary: summary, bytes: (attributes[.size] as? Int) ?? 0,
                 isInProgress: live, playable: live ? [] : playable,
-                created: attributes[.creationDate] as? Date))
+                created: attributes[.creationDate] as? Date, playableURLs: live ? [:] : urls))
         }
         found.sort { ($0.created ?? .distantPast, $0.name) > ($1.created ?? .distantPast, $1.name) }
         return Array(found.prefix(limit))
@@ -112,11 +124,16 @@ public enum RecordingLibrary {
         public var isPlayable: Bool { isComplete && isCurrent }
     }
 
+    /// How many copies `copies(in:)` has examined (opened to check its index) since launch: a
+    /// test reads it to see that a refresh examines each copy once.
+    package static let examinedCopies = OSAllocatedUnfairLock(initialState: 0)
+
     public static func copies(in folder: SessionFolder) -> [Copy] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.url.path)) ?? []
         return names.compactMap { name in
             guard let (kind, attempt) = parseCopyName(name) else { return nil }
             let url = folder.url.appendingPathComponent(name)
+            examinedCopies.withLock { $0 += 1 }
             let current: Bool
             switch kind {
             case .original: current = isCurrent(copy: url)

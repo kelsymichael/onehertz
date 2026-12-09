@@ -66,6 +66,26 @@ import Testing
         #expect((model.recordings.first?.summary?.frames ?? 0) >= 16)
     }
 
+    /// A card in view while its recording runs asks once, and is not drawn again when the
+    /// recording closes: the picture and context must follow without it leaving the screen.
+    @Test func aClipWantedWhileLiveIsReadOnceItIsClosed() async throws {
+        let (root, folder) = try await Self.libraryWithAnUnclosedRecording()
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-8.5)], ofItemAtPath: folder.master.path)
+        let defaults = try #require(UserDefaults(suiteName: "onehertz-tests-\(UUID().uuidString)"))
+        let model = RecorderModel(root: root, defaults: defaults, alerts: NoAlerts())
+        let live = try #require(model.recordings.first)
+        #expect(live.isInProgress)
+        model.want(live)
+        #expect(model.pictureReads == 0)
+        for _ in 0..<100 where model.details(for: live).picture == nil {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let closed = try #require(model.recordings.first)
+        #expect(!closed.isInProgress)
+        #expect(model.details(for: closed).picture != nil)
+        #expect(model.pictureReads == 1)
+    }
+
     @Test func anUnclosedRecordingGetsALengthInTheList() async throws {
         let (root, _) = try await Self.libraryWithAnUnclosedRecording()
         let defaults = try #require(UserDefaults(suiteName: "onehertz-tests-\(UUID().uuidString)"))

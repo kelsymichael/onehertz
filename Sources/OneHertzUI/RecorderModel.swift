@@ -32,7 +32,11 @@ package final class RecorderModel {
     private(set) var bytes = 0
     private(set) var elapsed: TimeInterval = 0
     private(set) var notice: Notice?
-    package private(set) var recordings: [Recording] = []
+    package private(set) var recordings: [Recording] = [] {
+        didSet { recordingsByID = Dictionary(recordings.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) }
+    }
+    /// The same recordings by id, so a queue never scans the list.
+    @ObservationIgnored private var recordingsByID: [String: Recording] = [:]
     /// The displays that can be recorded, the main display (the one with the menu bar) first.
     private(set) var displays: [DisplayChoice] = []
     /// The display the person chose, kept between launches. Nil, or one that is not
@@ -55,6 +59,31 @@ package final class RecorderModel {
     var logsWindowTitles = true {
         didSet { defaults.set(logsWindowTitles, forKey: Keys.logsWindowTitles) }
     }
+    /// Whether the app shows in the Dock, the menu bar or both. Kept between launches; the
+    /// app applies it through `onPresenceChange`.
+    package private(set) var presence = Presence() {
+        didSet {
+            guard presence != oldValue else { return }
+            presence.save(to: defaults)
+            onPresenceChange?()
+        }
+    }
+    @ObservationIgnored package var onPresenceChange: (@MainActor () -> Void)?
+    // Assign only a changed value: a mutation in place tells Observation the value changed
+    // even when it did not, and `MenuBarExtra(isInserted:)` sets its binding on every
+    // update, so the app's scene updated without end once a setting changed (the app hung
+    // at 75 % CPU on the first click of "Show in Dock").
+    package func setShowsInDock(_ on: Bool) {
+        var next = presence
+        next.setDock(on)
+        if next != presence { presence = next }
+    }
+
+    package func setShowsInMenuBar(_ on: Bool) {
+        var next = presence
+        next.setMenuBar(on)
+        if next != presence { presence = next }
+    }
     /// Clips as a grid of pictures or a list. Kept between launches.
     var clipLayout = ClipLayout.grid {
         didSet { defaults.set(clipLayout.rawValue, forKey: Keys.clipLayout) }
@@ -70,6 +99,14 @@ package final class RecorderModel {
     }
     var overviewOpenInWindow = false {
         didSet { defaults.set(overviewOpenInWindow, forKey: Keys.overviewOpenInWindow) }
+    }
+    /// Whether the workspace window shows its sidebar and its inspector. Kept between
+    /// launches, with both shown at first. The selected clip is not kept.
+    var workspaceShowsSidebar = true {
+        didSet { defaults.set(workspaceShowsSidebar, forKey: Keys.workspaceShowsSidebar) }
+    }
+    var workspaceShowsInspector = true {
+        didSet { defaults.set(workspaceShowsInspector, forKey: Keys.workspaceShowsInspector) }
     }
     /// A small picture of the newest captured frame while recording, a couple of seconds old
     /// at most. Nil at rest: the preview never keeps capture running.
@@ -113,10 +150,41 @@ package final class RecorderModel {
     private var pictures: [String: CGImage] = [:]
     @ObservationIgnored private var pictureUse: [String] = []
     private var contextLines: [String: String] = [:]
+    /// The display each closed recording was made on, read with its context.
+    private var displayNames: [String: String] = [:]
     /// Recordings whose context was read, even when it named nothing.
     @ObservationIgnored private var contextRead: Set<String> = []
     /// Clips that came into view and wait for their details, and those being read.
-    @ObservationIgnored private var wanted: [String] = []
+    /// Read newest first: the clip a person stopped on, not the ones scrolled past.
+    @ObservationIgnored private var wanted = PickQueue()
+    /// Clips a search wants the context of. Read after `wanted`, from the log alone: never a picture.
+    @ObservationIgnored private var wantedContext = PickQueue()
+    /// Clips a search wanted that came into view too, so were read in full: if one leaves
+    /// view before its read starts, the search still gets its context.
+    @ObservationIgnored private var searchWantedAlso: Set<String> = []
+    /// Context reads that finished and are not shown yet: published together, so a first
+    /// search over a long library redraws the window a few times, not once per recording.
+    @ObservationIgnored private var pendingContext: [String: String] = [:]
+    @ObservationIgnored private var pendingNames: [String: String] = [:]
+    @ObservationIgnored private var publishTimer: Task<Void, Never>?
+    static let publishSeconds = 0.25
+    /// How many times the context lines and display names were written: a test reads it.
+    @ObservationIgnored package private(set) var contextPublishes = 0
+    /// The ids whose pictures were asked of the decoder, in order: a test reads it.
+    @ObservationIgnored package private(set) var pictureReadOrder: [String] = []
+    /// Reads in flight that take no picture, and clips that came into view meanwhile and
+    /// still need theirs.
+    @ObservationIgnored private var readingContextOnly: Set<String> = []
+    @ObservationIgnored private var needsPictureAfter: Set<String> = []
+    /// Clips that came into view while still being recorded: `want` read nothing then, and
+    /// the card does not appear again when the recording closes, so `refresh` asks for them
+    /// once they are closed.
+    @ObservationIgnored private var wantedWhileLive: Set<String> = []
+    /// How many pictures have been decoded since launch: a test reads it to see that a search asks for none.
+    @ObservationIgnored package private(set) var pictureReads = 0
+    /// The playable copy's address, by recording id and kind, so a view asking again does not
+    /// look at the folder again. Dropped when the copy is no longer listed.
+    @ObservationIgnored private var copyURLs: [ExportKey: URL] = [:]
     @ObservationIgnored private var reading: Set<String> = []
     /// Failed reads by id: a recording gets three tries a launch.
     @ObservationIgnored private var failures: [String: Int] = [:]
@@ -157,6 +225,8 @@ package final class RecorderModel {
         static let clipSort = "clipSort"
         static let overviewOpenInMenu = "overviewOpenInMenu"
         static let overviewOpenInWindow = "overviewOpenInWindow"
+        static let workspaceShowsSidebar = "workspaceShowsSidebar"
+        static let workspaceShowsInspector = "workspaceShowsInspector"
         /// The folder name of the cut-off recording the person has been told about.
         static let reportedCutOff = "reportedCutOff"
     }
@@ -171,10 +241,13 @@ package final class RecorderModel {
         if let id = defaults.object(forKey: Keys.displayID) as? NSNumber { chosenDisplayID = id.uint32Value }
         if let raw = defaults.string(forKey: Keys.appearance), let choice = AppearanceChoice(rawValue: raw) { appearance = choice }
         if defaults.object(forKey: Keys.logsWindowTitles) != nil { logsWindowTitles = defaults.bool(forKey: Keys.logsWindowTitles) }
+        presence = Presence(defaults: defaults)
         if let raw = defaults.string(forKey: Keys.clipLayout), let layout = ClipLayout(rawValue: raw) { clipLayout = layout }
         if let raw = defaults.string(forKey: Keys.clipSort), let sort = ClipSort(rawValue: raw) { clipSort = sort }
         overviewOpenInMenu = defaults.bool(forKey: Keys.overviewOpenInMenu)
         overviewOpenInWindow = defaults.bool(forKey: Keys.overviewOpenInWindow)
+        if defaults.object(forKey: Keys.workspaceShowsSidebar) != nil { workspaceShowsSidebar = defaults.bool(forKey: Keys.workspaceShowsSidebar) }
+        if defaults.object(forKey: Keys.workspaceShowsInspector) != nil { workspaceShowsInspector = defaults.bool(forKey: Keys.workspaceShowsInspector) }
         updater.finishWork = { [weak self] in await self?.finishBeforeQuit() }
         releaseUpdater.isRecording = { [weak self] in self?.isRecording ?? false }
         screenObserver = NotificationCenter.default.addObserver(
@@ -284,6 +357,7 @@ package final class RecorderModel {
         let folder = SessionFolder.standard(startingAt: Date(), in: root)
         var options = ScreenRecorder.Options()
         options.displayID = recordedDisplay?.id
+        options.displayName = recordedDisplay?.name
         options.logsWindowTitles = logsWindowTitles
         let recorder = ScreenRecorder(folder: folder, options: options)
         do {
@@ -459,8 +533,19 @@ package final class RecorderModel {
         for id in pictures.keys where !ids.contains(id) { pictures[id] = nil }
         pictureUse.removeAll { !ids.contains($0) }
         contextLines = contextLines.filter { ids.contains($0.key) }
+        displayNames = displayNames.filter { ids.contains($0.key) }
+        pendingContext = pendingContext.filter { ids.contains($0.key) }
+        pendingNames = pendingNames.filter { ids.contains($0.key) }
+        copyURLs = Self.playableShareURLs(recordings)
         contextRead.formIntersection(ids)
-        wanted.removeAll { !ids.contains($0) }
+        wanted.retain(ids)
+        wantedContext.retain(ids)
+        searchWantedAlso.formIntersection(ids)
+        // A clip in view that was still being recorded when it came into view is closed now.
+        for recording in recordings where wantedWhileLive.contains(recording.id) && !recording.isInProgress {
+            want(recording)
+        }
+        wantedWhileLive.formIntersection(ids)
         readDetails()
     }
 
@@ -476,8 +561,11 @@ package final class RecorderModel {
     /// Called for every clip each time the panel is drawn, so it only reads: a clip coming
     /// into view (`want`) is what counts as using its picture.
     package func details(for recording: Recording) -> ClipDetails {
-        if recording.isInProgress { return ClipDetails() }
-        return ClipDetails(picture: pictures[recording.id], context: contextLines[recording.id])
+        if recording.isInProgress {
+            return ClipDetails(displayName: recording.folder == folder ? recordedDisplay?.name : nil)
+        }
+        return ClipDetails(
+            picture: pictures[recording.id], context: contextLines[recording.id], displayName: displayNames[recording.id])
     }
 
     /// A clip came into view: read its picture and context if they are not in memory.
@@ -488,10 +576,39 @@ package final class RecorderModel {
             pictureUse.removeAll { $0 == id }
             pictureUse.append(id)
         }
+        if readingContextOnly.contains(id), pictures[id] == nil { needsPictureAfter.insert(id) }
+        if recording.isInProgress { wantedWhileLive.insert(id) } else { wantedWhileLive.subtract([id]) }
         guard !recording.isInProgress, pictures[id] == nil || !contextRead.contains(id),
-              !wanted.contains(id), !reading.contains(id), failures[id, default: 0] < Self.tries
+              !reading.contains(id), failures[id, default: 0] < Self.tries
         else { return }
-        wanted.append(id)
+        // Asked again while queued: now the newest.
+        if wantedContext.contains(id) { searchWantedAlso.insert(id) }
+        wantedContext.drop(id)
+        wanted.push(id)
+        readDetails()
+    }
+
+    /// A clip went out of view: its picture read, if it is still queued, is dropped. A read
+    /// in flight, a picture in memory and a search's context read stay.
+    package func unwant(_ recording: Recording) {
+        let id = recording.id
+        needsPictureAfter.subtract([id])
+        wantedWhileLive.subtract([id])
+        guard wanted.contains(id) else { return }
+        wanted.drop(id)
+        if searchWantedAlso.contains(id), !contextRead.contains(id) { wantedContext.push(id) }
+        searchWantedAlso.subtract([id])
+    }
+
+    /// A search is looking at this clip: read its context line and display name from its log,
+    /// and never its picture, so searching a long library decodes no frames. Does nothing for
+    /// a recording whose context is already read, or one that was asked for in full.
+    package func wantContext(_ recording: Recording) {
+        let id = recording.id
+        guard !recording.isInProgress, !contextRead.contains(id), !wanted.contains(id), !wantedContext.contains(id),
+              !reading.contains(id), failures[id, default: 0] < Self.tries
+        else { return }
+        wantedContext.push(id)
         readDetails()
     }
 
@@ -503,38 +620,79 @@ package final class RecorderModel {
     /// after its time away is known: the picture comes from a stretch with someone there,
     /// and the context leaves the time away out.
     private func readDetails() {
-        while reading.count < 2,
-              let index = wanted.firstIndex(where: { id in
-                  recordings.first { $0.id == id }.map { $0.summary == nil || measuredAway[id] != nil } ?? false
-              }) {
-            let id = wanted[index]
-            wanted.removeSubrange(index...index)
-            guard let recording = recordings.first(where: { $0.id == id }) else { continue }
+        while reading.count < 2, let (recording, withPicture) = nextRead() {
+            let id = recording.id
             reading.insert(id)
             let away = measuredAway[id]
-            let needsPicture = pictures[id] == nil
+            let needsPicture = withPicture && pictures[id] == nil
             let needsContext = !contextRead.contains(id)
+            let knownDisplays = displays
+            if needsPicture { pictureReads += 1; pictureReadOrder.append(id) } else if pictures[id] == nil { readingContextOnly.insert(id) }
             Task {
-                let (picture, context) = await Self.readDetails(of: recording, away: away, picture: needsPicture, context: needsContext)
+                let (picture, context, displayName) = await Self.readDetails(
+                    of: recording, away: away, picture: needsPicture, context: needsContext, displays: knownDisplays)
                 reading.subtract([id])
+                readingContextOnly.subtract([id])
+                if needsPictureAfter.contains(id) {
+                    needsPictureAfter.subtract([id])
+                    if pictures[id] == nil, !wanted.contains(id) { wanted.push(id) }
+                }
                 if let picture { keep(picture, for: id) }
                 if case .some(let line) = context {
                     contextRead.insert(id)
-                    contextLines[id] = line
+                    if let line { pendingContext[id] = line }
                 }
+                if let displayName { pendingNames[id] = displayName }
                 if (needsPicture && picture == nil) || (needsContext && context == nil) {
                     failures[id, default: 0] += 1
                 }
                 readDetails()
+                // A clip in view gets its text with its picture at once; a search's reads wait
+                // for the others unless this was the last of them.
+                if needsPicture || (reading.isEmpty && wanted.isEmpty && wantedContext.isEmpty) {
+                    publishContext()
+                } else if publishTimer == nil, !pendingContext.isEmpty || !pendingNames.isEmpty {
+                    publishTimer = Task {
+                        try? await Task.sleep(for: .seconds(Self.publishSeconds))
+                        publishContext()
+                    }
+                }
             }
         }
     }
 
-    /// The picture and the context line, each nil when it could not be read. The context is
-    /// `.some(nil)` when the log was read but named nothing.
+    /// Writes the finished context reads in one go.
+    private func publishContext() {
+        publishTimer?.cancel()
+        publishTimer = nil
+        guard !pendingContext.isEmpty || !pendingNames.isEmpty else { return }
+        contextLines.merge(pendingContext) { _, new in new }
+        displayNames.merge(pendingNames) { _, new in new }
+        pendingContext = [:]
+        pendingNames = [:]
+        contextPublishes += 1
+    }
+
+    /// The next recording to read whose time away is known: wanted clips first, in full, the
+    /// newest asked for first, then the ones a search wants, from the log alone, in order.
+    private func nextRead() -> (Recording, withPicture: Bool)? {
+        func ready(_ id: String) -> Recording? {
+            recordingsByID[id].flatMap { $0.summary == nil || measuredAway[id] != nil ? $0 : nil }
+        }
+        if let recording = wanted.pop(newestFirst: true, where: ready) {
+            searchWantedAlso.subtract([recording.id])
+            return (recording, true)
+        }
+        if let recording = wantedContext.pop(newestFirst: false, where: ready) { return (recording, false) }
+        return nil
+    }
+
+    /// The picture, the context line and the display name, each nil when it could not be read.
+    /// The context is `.some(nil)` when the log was read but named nothing. The display name
+    /// comes with the context: both are small files, no frame is decoded.
     nonisolated private static func readDetails(
-        of recording: Recording, away: TimeAway?, picture: Bool, context: Bool
-    ) async -> (CGImage?, String??) {
+        of recording: Recording, away: TimeAway?, picture: Bool, context: Bool, displays: [DisplayChoice]
+    ) async -> (CGImage?, String??, String?) {
         let second = Thumbnail.representativeSecond(frames: recording.summary?.frames ?? 0, away: away)
         let image = picture
             ? try? await Thumbnail.image(master: recording.folder.master, at: second, maxPixelSize: pictureSize)
@@ -542,7 +700,22 @@ package final class RecorderModel {
         let line: String?? = context
             ? (try? SessionContext.read(folder: recording.folder, away: away)).map { $0?.line }
             : nil
-        return (image, line)
+        return (image, line, context ? displayName(of: recording, displays: displays) : nil)
+    }
+
+    /// The name the display had when the recording was made: the one in `session.json`, else
+    /// (older recordings) a connected display with the saved id, "Built-in Display", or the
+    /// pixel size. The saved id can belong to a different monitor after the displays change,
+    /// so an older recording may name the wrong one.
+    nonisolated private static func displayName(of recording: Recording, displays: [DisplayChoice]) -> String? {
+        guard let data = try? Data(contentsOf: recording.folder.session) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let session = try? decoder.decode(ScreenRecorder.Session.self, from: data) else { return nil }
+        if let name = session.displayName, !name.isEmpty { return name }
+        if let match = displays.first(where: { $0.id == session.displayID }) { return match.name }
+        if CGDisplayIsBuiltin(session.displayID) != 0 { return "Built-in Display" }
+        return "\(session.width)×\(session.height)"
     }
 
     private func keep(_ picture: CGImage, for id: String) {
@@ -576,7 +749,8 @@ package final class RecorderModel {
         else { return recording }
         return Recording(
             folder: recording.folder, summary: summary, bytes: recording.bytes, isInProgress: false,
-            playable: recording.playable, created: recording.created, away: recording.away)
+            playable: recording.playable, created: recording.created, away: recording.away,
+            playableURLs: recording.playableURLs)
     }
 
     /// Reads the length of recordings that were never closed (the app quit, the Mac lost
@@ -627,7 +801,8 @@ package final class RecorderModel {
     /// The next closed recording whose time away is not known, one that came into view first.
     private func nextToMeasure() -> Recording? {
         let pending = recordings.filter { !$0.isInProgress && $0.summary != nil && measuredAway[$0.id] == nil }
-        return pending.first { wanted.contains($0.id) } ?? pending.first
+        return wanted.newest(in: pending.lazy.map(\.id)).flatMap { recordingsByID[$0] }
+            ?? pending.first { wantedContext.contains($0.id) } ?? pending.first
     }
 
     /// Sums each closed recording's log by app, off the main actor, for the overview. Only
@@ -667,11 +842,25 @@ package final class RecorderModel {
 
     /// Opens the newest complete, current copy of this kind, making one first if there is none.
     func play(_ recording: Recording, _ kind: RecordingLibrary.Copy.Kind) {
+        produce(recording, kind, opening: true)
+    }
+
+    /// Makes the copy of this kind if there is none, and opens nothing: the workspace's Export,
+    /// which plays the result inline. Does nothing while a copy of this recording is being
+    /// made, of any kind: a second export of the same recording cannot start.
+    func make(_ recording: Recording, _ kind: RecordingLibrary.Copy.Kind) {
+        guard exporting(recording) == nil else { return }
+        produce(recording, kind, opening: false)
+    }
+
+    private func produce(_ recording: Recording, _ kind: RecordingLibrary.Copy.Kind, opening: Bool) {
         guard !updater.isRestarting, !recording.isInProgress, recording.folder != folder else { return }
         if let copy = RecordingLibrary.playableCopy(in: recording.folder, kind: kind) {
-            openFile(copy)
+            if opening { openFile(copy) }
             return
         }
+        // Opening a made copy is always fine; starting a second export of a recording is not.
+        guard exporting(recording) == nil else { return }
         let key = ExportKey(recording: recording.id, kind: kind)
         guard exports[key] == nil else { return }
         let output = RecordingLibrary.nextCopyURL(in: recording.folder, kind: kind)
@@ -686,10 +875,10 @@ package final class RecorderModel {
                     _ = try await ShareExporter.export(
                         master: master, to: output, preset: .init(height: height, speed: speed), away: away
                     ) { fraction in
-                        Task { @MainActor [weak self] in self?.exportReached(fraction, for: key) }
+                        Task { @MainActor in self.exportReached(fraction, for: key) }
                     }
                 }
-                openFile(output)
+                if opening { openFile(output) }
             } catch {
                 notice = Notice(text: error.localizedDescription)
             }
@@ -713,6 +902,45 @@ package final class RecorderModel {
 
     func reveal(_ recording: Recording) {
         NSWorkspace.shared.activateFileViewerSelecting([recording.folder.master])
+    }
+
+    /// Puts the path of the recording's master on the pasteboard.
+    func copyPath(_ recording: Recording) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(recording.folder.master.path, forType: .string)
+    }
+
+    /// OneHertz never deletes or moves a file. This shows the recording's whole folder in
+    /// Finder, selected, so the person can move it to the Trash there. Not for a recording
+    /// in progress or the one this app is making.
+    func showInFinderToDelete(_ recording: Recording) {
+        guard !recording.isInProgress, recording.folder != folder else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([recording.folder.url])
+    }
+
+    /// The share copy the inspector plays: the one at the current speed if it is made, else
+    /// any made share copy (the lowest speed, see `ClipPlayback.choose`), else
+    /// nothing, and the inspector offers to make one. Never the master, which is 1 frame
+    /// a second. Answered here, from the list the library read, so a view never asks the disk.
+    package func playback(for recording: Recording) -> ClipPlayback {
+        guard let kind = ClipPlayback.choose(from: recording.playable, speed: playSpeed) else { return .none }
+        // Never lists a folder: `refresh()` (which also runs when a copy finishes) fills the
+        // table, so a kind it found no file for stays "none" until the next refresh.
+        guard let url = copyURLs[ExportKey(recording: recording.id, kind: kind)] else { return .none }
+        return ClipPlayback(url: url, kind: kind)
+    }
+
+    /// The newest playable file of every share kind each listed recording offers, read when
+    /// the library is. A kind that left `playable` has no entry.
+    private static func playableShareURLs(_ recordings: [Recording]) -> [ExportKey: URL] {
+        var urls: [ExportKey: URL] = [:]
+        for recording in recordings {
+            for (kind, url) in recording.playableURLs {
+                if case .share = kind { urls[ExportKey(recording: recording.id, kind: kind)] = url }
+            }
+        }
+        return urls
     }
 
     func openFolder() {
@@ -766,7 +994,7 @@ package final class RecorderModel {
         MenuSettings(
             playSpeed: playSpeed, loginItem: loginItem,
             checksAutomatically: releaseUpdater.isAvailable ? releaseUpdater.checksAutomatically : nil,
-            appearance: appearance, logsWindowTitles: logsWindowTitles, layout: clipLayout, sort: clipSort)
+            appearance: appearance, logsWindowTitles: logsWindowTitles, layout: clipLayout, sort: clipSort, presence: presence)
     }
 
     /// Opens OneHertz when the person logs in, through macOS's login items. macOS may ask
@@ -837,5 +1065,56 @@ package final class RecorderModel {
             actions.check = { [releaseUpdater] in releaseUpdater.checkForUpdates() }
         }
         return actions
+    }
+}
+
+/// Ids waiting to be read. A set answers "is it queued" at once; the array keeps the order.
+/// Dropping an id only leaves the set, and a stale or repeated array entry is skipped when
+/// reached, so no operation scans the queue except taking the next one.
+private struct PickQueue {
+    private var order: [String] = []
+    private var queued: Set<String> = []
+
+    var isEmpty: Bool { queued.isEmpty }
+    func contains(_ id: String) -> Bool { queued.contains(id) }
+
+    /// Queues the id as the newest; one already queued becomes the newest.
+    mutating func push(_ id: String) {
+        queued.insert(id)
+        order.append(id)
+        if order.count > 2 * queued.count + 64 { compact() }
+    }
+
+    mutating func drop(_ id: String) { queued.subtract([id]) }
+
+    mutating func retain(_ ids: Set<String>) {
+        queued.formIntersection(ids)
+        compact()
+    }
+
+    /// The first (or newest) queued item for which `item` answers, taken out of the queue.
+    /// An id queued twice (dropped, then queued again) is found at whichever entry comes first
+    /// in the direction asked, and its other entry is skipped later as no longer queued.
+    mutating func pop<T>(newestFirst: Bool, where item: (String) -> T?) -> T? {
+        var index = newestFirst ? order.count - 1 : 0
+        while order.indices.contains(index) {
+            let id = order[index]
+            index += newestFirst ? -1 : 1
+            guard queued.contains(id), let found = item(id) else { continue }
+            queued.subtract([id])
+            return found
+        }
+        return nil
+    }
+
+    /// The newest queued id among `ids`.
+    func newest(in ids: some Sequence<String>) -> String? {
+        let candidates = Set(ids).intersection(queued)
+        return order.last { candidates.contains($0) }
+    }
+
+    private mutating func compact() {
+        var seen: Set<String> = []
+        order = order.reversed().filter { queued.contains($0) && seen.insert($0).inserted }.reversed()
     }
 }

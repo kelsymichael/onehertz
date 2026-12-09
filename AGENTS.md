@@ -33,7 +33,9 @@ point is Hustl, which stores a PNG per second and encodes afterwards.
 - `script/make_dmg.sh <OneHertz.app> <new folder>` makes the disk image with its designed
   window (background drawn by `script/dmg_background.swift`, layout by a pinned dmgbuild
   run through `uvx`, which needs uv). `release.sh` calls it; run it alone to see a change.
-- `swift run OneHertzSnapshots <new folder>` draws the app's views offscreen, in the light
+- `swift run OneHertzSnapshots <new folder>` draws the app's views offscreen (the menu panel's
+  scenes and the window's `workspace-*` scenes: all three layouts, no selection, a filter and
+  a filter with no match, a recording, Preferences, an empty library, the list layout), in the light
   and dark appearance, into `full/` (PNGs) and `look/` (small JPEG review copies), and
   writes `labels.txt` with the text a person would read. It makes its own scratch library
   of tiny synthetic recordings in `library/`. An existing folder is an error. It never
@@ -191,8 +193,10 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   replaces an unfinished or outdated copy.
 - Menu-bar item: `MenuBarBadge` draws "● Rec" or a red dot and the elapsed time as one
   non-template `NSImage` whose drawing handler picks colours for the menu bar's appearance.
-  Its text is measured and drawn under `Guarded`: Core Text has raised from there, and the
-  item is redrawn every second of a recording; when layout fails it shows the dot alone.
+  Its text is measured and drawn under `Guarded`, with the one font `MenuBarBadge.heldFont`
+  keeps (see Conventions: a new font at every draw is what made Core Text raise, and the
+  item is redrawn every second of a recording); with no font or a failed layout it shows
+  the dot alone.
   A SwiftUI label keeps only one Text and one Image (a Shape or Circle is dropped, a symbol
   loses its colour, Text loses `monospacedDigit()`), and `.accessibilityLabel` / `.help` on
   it are ignored; the image's `accessibilityDescription` is what VoiceOver reads
@@ -200,10 +204,94 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
 - App: `RecorderModel` drives both the menu-bar item and a control window that opens at
   launch, on reopen (a crowded menu bar, the notch or Bartender can hide a new item), from
   the window button in the menu-bar panel (⌘O, `MenuActions.openWindow`) and when a notice
-  needs a look. Both show `MenuPanel` in two panes: under the menu-bar item
-  (`MenuPanel.Host.menu`) it is 584 x 470 pt; in the window (`.window`) that is its
-  smallest size and it grows with the window, the clip grid adding columns. The window's
-  frame is autosaved. The left pane (`CapturePane`) has the
+  needs a look. The window is the three-column workspace; the menu-bar item's panel is
+  still the two-pane `MenuPanel` (`MenuPanel.Host.menu`, 584 x 470 pt), described after the
+  workspace. `WorkspaceView` reads `RecorderModel` and hands plain values to
+  `WorkspacePanel` (the same `CaptureState`, `Clip`, `ClipDetails`, `MenuSettings` and
+  `UpdateState` as the menu, plus `WorkspaceSelection`, `WorkspaceLayout`, `ClipPlayback`),
+  which lays out the toolbar (`WorkspaceToolbar`: sidebar and inspector toggles, the filter
+  field, sort, Show in Finder), the sidebar (`WorkspaceSidebar`: the capture state, preview
+  card, Record / Stop Capture, the overview and display in a "Stats & Display" popover,
+  and Preferences in place of the sidebar's body), the clips (`WorkspaceClipsPane`) and the
+  inspector (`ClipInspector`, with `InspectorPlayer`). With the inspector hidden a
+  `SelectionBar` under the clips takes the selected clip's speed, Export, Inspect and
+  icons; with the sidebar hidden a compact `WorkspaceStrip` under the toolbar keeps Record
+  and the state. The window opens at 1240 x 820 and its frame is autosaved as
+  `OneHertzWorkspace`. Its smallest width follows the columns shown: the centre column is
+  never under `WorkspaceMetrics.centreMinimumWidth` (440, one card of 200 plus margins), so
+  with the sidebar (258) and inspector (300) shown it is 998, with the sidebar only 698,
+  with neither 440; the height is 560. Nothing squeezes: the selection bar, the toolbar
+  and the strip each step down through ordered arrangements in a `ViewThatFits`, widest
+  first. The bar (`SelectionBar.Arrangement.ordered`) drops the metadata line, then turns
+  the speed control into a menu, then Inspect and Export / Open into icons, and cuts only
+  its title column with an ellipsis; its speed control takes its own width (a fixed one let
+  its segments run under the next button). The toolbar narrows the filter field, then
+  Finder and sort lose their words, then the title goes. The strip cuts the display name,
+  then "Stats & Display" becomes its icon. `WorkspaceResponsiveTests` holds the order and
+  that the narrowest step of each fits the smallest centre column; the `workspace-w440` to
+  `-w760`, `workspace-bar-min`, `-bar-900` and `-all-min` snapshot scenes draw them. In
+  the window a click selects a clip and a
+  double-click plays its share copy; Escape clears a filter, then the selection. There is
+  one share speed for every clip (`MenuSettings.playSpeed`, set from the bar or a tile).
+  The inspector plays the share copy of that speed inline and makes one first when there is
+  none; it never plays the 1 fps master. Export is `RecorderModel.make`: it makes the copy
+  and opens nothing, refuses while any copy of that recording is being made, and the
+  button then reads "Open 120×" and plays it with `play`. The filter reads context only
+  (`wantContext`, counted by `pictureReads`, never a thumbnail), and "Clear Filter" empties
+  it. "Show in Finder to Delete…" reveals the recording's folder; nothing is deleted. A new
+  recording's `session.json` carries `displayName`, the display's name, for this Mac only
+  (never in a share copy or a fixture). The sidebar's and inspector's visibility are kept
+  in user defaults (`workspaceShowsSidebar`, `workspaceShowsInspector`); the selection is
+  not. Shortcuts: ⌘B sidebar and ⇧⌘B inspector (the toolbar toggles), ⌘F filter (the toolbar),
+  and ⌘R Record, ⌘, Preferences, Escape and ⌘Q (`WorkspacePanel`'s hidden buttons, so they
+  work whatever is hidden). Each is bound once; `WorkspaceShortcutTests` checks it in the
+  scenes and in the source. A shortcut's action only names its key to `WorkspaceKeys`
+  (`keys.press(.sidebar)`), and every pass of `WorkspacePanel.body` sets what the keys do:
+  a `keyboardShortcut` was seen to run a button's action from an earlier pass, with that
+  pass's values, once text had been typed in the filter
+  (`research/2026-12-09/stale-shortcuts`). Escape is not a button: `EscapeKey` reads it
+  where key presses enter the app, for its own window only.
+  Playing in the window: the round button on a grid card plays the share copy in the
+  card's picture (a card with no copy makes one first and does not play it). Only the
+  button takes the press, which also selects the clip; two quick presses of it are play
+  and pause, not the card's double-click. One movie plays at a time across the cards and
+  the inspector (`PlaybackFocus`; `oneMovieAtATime`). No player exists until play is
+  pressed, and never two on one file (the inspector lets go when a card takes the focus;
+  `aCardPressWithTheInspectorOpenLeavesExactlyOnePlayer`). A card's player is released when
+  its card scrolls away, the list changes (filter, sort, layout), its copy changes, an
+  export starts, the window closes or is hidden or covered (`WindowVisibility`,
+  `WindowClosing`); the inspector's is released after 30 s paused with the pointer
+  elsewhere (`InspectorPlayerModel.releaseAfter`), and the next Play starts from the
+  start. List rows do not play inline. `CardPlaybackTests` and `WorkspacePerfTests` hold
+  these.
+  Costs a change must keep (the maintainer measured them; the tests count the work):
+  selection, hover, Preferences and a claim of the playing focus do not re-derive the clip
+  list. `WorkspaceDerivedCache` holds the sorted clips, the day sections and the overview
+  and runs again only for a new key: the recordings, one stamp per clip (picture, context,
+  display name, export kind and fraction), sort, primary, query, unfolded days, the start
+  of today (not the moment) and the calendar (`selectionPreferencesAndPlayingStateRunNoPass`,
+  `theKeyFollowsTheDayNotTheMoment`). Hover is local to the card (`pointerIsOver`). A search
+  asks for every recording's context once, when the filter goes from empty to used, and
+  later only for new recordings (`WorkspacePanel.contextRequests`); a keystroke filters
+  search text built once per unfiltered list (`WorkspaceDerivedCache.Base`;
+  `sixKeystrokesMakeOneBaseSixFiltersAndOneRoundOfAsks`). Finished context reads are
+  published in batches, one per 250 ms or at once when a card is waiting
+  (`aSearchPublishesItsContextReadsInBatches`). `refresh()` examines each copy once:
+  `Recording.playableURLs` comes from the one `copies(in:)` pass
+  (`aRefreshExaminesEachCopyOnceAndPlaybackStillAnswers`). The picture queue serves the
+  newest wanted clip first, and a clip leaving the view drops its queued read with
+  `unwant`; a read already running and a search's context read are kept
+  (`theClipAskedForLastIsReadFirst`, `anUnwantedQueuedClipIsNotRead`). App totals are read
+  only when the overview comes into view (`wantOverview`), not at launch. The sidebar's
+  live leaf reads nothing while the window is hidden. Two costs remain: an export progress
+  report still re-derives the list, and `refresh()` still reads the library on the main
+  actor. `WorkspaceLiveTests` evaluates every value the panel builds in the four
+  layouts and expects no per-second read. Panes set type with `paneFont` and
+  `paneMonoFont` (`PaneFont.swift`): the file guard's ban on `system(` also catches
+  SwiftUI's sized system font.
+  The menu-bar panel (`MenuPanel`) has two panes, and in `.window` (`MenuPanel.Host.window`,
+  which only the snapshot tool and tests still draw) that is its smallest size and it grows
+  with the window, the clip grid adding columns. The left pane (`CapturePane`) has the
   state, a preview card, Record / Stop Capture, the display picker
   (`ScreenRecorder.Options.displayID`, kept in user defaults; the main display when the
   chosen one is away), "Every 1 second" (fixed: the product is named for 1 Hz) and Speed,
@@ -213,7 +301,14 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   window's occlusion state; a recording runs all day with both closed); at rest it is
   a drawing of the display, never a live capture. The gear (⌘,) swaps the left pane for
   `PreferencesPane`: Appearance (Auto / Light / Dark, `NSApp.appearance`), Open at Login
-  (`SMAppService.mainApp`, only from an app bundle), Log window titles
+  (`SMAppService.mainApp`, only from an app bundle), Show in Dock and Show in menu bar
+  (`Presence`, kept as `showsInDock` / `showsInMenuBar`; Dock off and menu bar on unless
+  changed; the last one on cannot be turned off, and its checkbox is disabled with a line
+  saying why; `AppDelegate.applyPresence` sets the activation policy at launch and on a
+  change and brings an open window back, `MenuBarExtra(isInserted:)` follows the menu-bar
+  setting, and the app never quits when its last window closes; `ONEHERTZ_SHOW_IN_DOCK=1`
+  shows the Dock icon for that launch without writing the setting; `LSUIElement` stays
+  true in Info.plist, a runtime `.regular` policy still gives the Dock icon), Log window titles
   (`Options.logsWindowTitles`), Sparkle's automatic checks and the update status. The
   right pane (`ClipsPane`) reads `~/Movies/onehertz` and only reads: every recording as a
   `ClipCard` (grid) or `ClipRow` (list), kept in user defaults. A clip shows a picture
@@ -290,6 +385,16 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   Objective-C function in the `OneHertzGuard` target does the catching): laying out text
   (`NSAttributedString`, `CTLine`) and making an `AVAssetWriterInput`.
   `callsKnownToRaiseObjectiveCExceptionsRunUnderGuarded` fails when one slips out.
+- `Guarded` does not catch what Core Text raises from inside its own code: the app quit a
+  third time with the raise under `Guarded.run` (`research/2026-12-09/menu-bar-font`). The
+  cause was a nil font. `NSFont.monospacedSystemFont(ofSize:weight:)` returns nil now and
+  then when nothing holds the font from the call before, Swift cannot see it (the call is
+  declared nonnull), and Core Text raises on the nil in the attribute dictionary. Never
+  call it from Swift: text drawn again and again takes its font from a `HeldFont`, made
+  once through a nullable call and kept for the life of the process, and draws no text
+  while that is nil. `noSwiftSourceAsksAppKitForTheMonospacedSystemFont` and
+  `theItemKeepsOneFontForTheLifeOfTheApp` hold it. The other system-font calls
+  (`systemFont`, `monospacedDigitSystemFont`) were never seen to return nil.
 - Before making an `AVAssetWriterInput`, ask the writer `canApply(outputSettings:)`: an
   input made with settings it refuses raises an exception. The Mac's
   hardware encoder serves 32 sessions at once and refuses the settings past that, so
@@ -299,10 +404,22 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   `timeout-minutes`, artifacts only on failure. Never name a hosted runner.
 - CI tests use synthetic frames. They must not capture the screen and must not need
   `ffmpeg`, which is not on the mini's non-interactive path.
-- Screen-control tools cannot see a menu-bar-only app, and an open SwiftUI menu cannot be
-  drawn offscreen. Check a view change with `OneHertzSnapshots`: read `labels.txt` first,
-  then the `look/` copies. Check an open menu by its text. CI builds the tool but does not
-  run it.
+- An open SwiftUI menu cannot be drawn offscreen. Check a view change with
+  `OneHertzSnapshots`: read `labels.txt` first, then the `look/` copies. Check an open menu
+  by its text. CI builds the tool but does not run it.
+- A check of the running window is driven by the agent with a screen-control tool, not
+  handed to the maintainer as a list of clicks. Such a tool cannot see a menu-bar-only
+  app, so launch the dev build with `open --env ONEHERTZ_SHOW_IN_DOCK=1 <app>` (an ordinary
+  app for that launch; the setting is not written) and ask for access to the dev bundle
+  id. Count players with `heap <pid>`; measure with `top`, `footprint` and `sample`. What
+  such a tool cannot do in the background: send a ⌘-shortcut (those stay on
+  `WorkspaceShortcutTests` unless the maintainer hands over the screen). With the whole
+  screen the tool's ⌘-shortcuts reach the app, but its Escape key was seen not to: ask the
+  maintainer to press Escape. After a relaunch
+  the tool's window id is stale: release its hold and capture again. A hung build ignores
+  `pkill` (SIGTERM is handled on the main queue): `kill -9` only a build the agent started
+  that is not recording. A test recording lands in the real library: keep it short and
+  say how many were made.
 - Live capture and performance tests run locally on the MacBook. They need Screen
   Recording permission and the real display.
 - `main` is protected by the required `test` check. Changes land through PRs.
@@ -312,3 +429,9 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
 `research/<date>/` holds dated measurement records and the throwaway sources that
 produced them. They are evidence, not product code: add a new dated folder instead of
 editing an old one.
+
+A fix for a fault that comes and goes is run under the program that reproduces the fault:
+the old code failing and the new code passing in the same minutes. When the fault cannot
+be reproduced, the record says the fix was not seen to work. The 2026-12-04 guard was
+tested only against a made-up exception, and the app quit again five days later
+(`research/2026-12-09/menu-bar-font`).

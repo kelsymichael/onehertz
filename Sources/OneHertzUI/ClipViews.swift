@@ -9,10 +9,15 @@ package struct ClipDetails {
     /// "Figma · Menubar UI": the app and window used most. Nil until read, or when the
     /// recording has no context log.
     package var context: String?
+    /// The display that was recorded ("Built-in Display"), read from `session.json`. Nil
+    /// until read, and for recordings made before the name was kept. On this Mac only: it
+    /// can name a person's own device, so nothing shared carries it.
+    package var displayName: String?
 
-    package init(picture: CGImage? = nil, context: String? = nil) {
+    package init(picture: CGImage? = nil, context: String? = nil, displayName: String? = nil) {
         self.picture = picture
         self.context = context
+        self.displayName = displayName
     }
 }
 
@@ -38,6 +43,21 @@ package struct Clip {
         self.export = export
         self.primary = primary
         self.livePicture = livePicture
+    }
+
+    /// The clips of a list of recordings, in `sort` order. The menu-bar panel and the
+    /// workspace both build theirs here, so the two cannot drift. Only the recording in
+    /// progress gets a `livePicture`, which its picture alone reads.
+    package static func list(
+        _ recordings: [Recording], sort: ClipSort, details: (Recording) -> ClipDetails,
+        exporting: (Recording) -> (kind: RecordingLibrary.Copy.Kind, fraction: Double)?,
+        primary: RecordingLibrary.Copy.Kind, livePicture: (@MainActor (Recording) -> CGImage?)?
+    ) -> [Clip] {
+        sort.sorted(recordings).map { recording in
+            Clip(
+                recording: recording, details: details(recording), export: exporting(recording), primary: primary,
+                livePicture: recording.isInProgress ? livePicture.map { read in { read(recording) } } : nil)
+        }
     }
 
     package static let shareHelp = "Share: other speeds, and full-size copies"
@@ -533,5 +553,57 @@ struct Chip: View {
             .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.chip))
             .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Palette.chipEdge))
             .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+}
+
+
+/// A day's heading over its clips ("Today", with the day's total), or a gap for a list
+/// sorted by length or size. The menu-bar panel and the workspace draw it the same way.
+struct SectionHeading: View {
+    let section: ClipSection
+
+    var body: some View {
+        if let title = section.title {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(title).font(.callout.weight(.semibold))
+                Text(section.total ?? "")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 2)
+            .padding(.top, 14)
+            .padding(.bottom, 6)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+        } else {
+            Color.clear.frame(height: 10)
+        }
+    }
+}
+
+/// The slim row under a day's clips that stands for its short clips, and puts them back
+/// when they are out.
+struct FoldRow: View {
+    let section: ClipSection
+    let isUnfolded: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: 5) {
+                Image(systemName: isUnfolded ? "chevron.up" : "square.stack")
+                Text(isUnfolded ? "Hide \(section.foldTitle)" : section.foldTitle)
+                    .lineLimit(1)
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+            .frame(height: 28)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.well.opacity(0.6)))
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help(isUnfolded ? ClipSection.hideHelp : ClipSection.showHelp)
     }
 }

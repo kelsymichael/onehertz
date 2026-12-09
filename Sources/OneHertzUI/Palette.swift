@@ -7,6 +7,21 @@ enum Palette {
     /// The capture pane on the left: a shade darker than the window in light mode, a shade
     /// lighter in dark mode.
     static let pane = adaptive(light: NSColor(white: 0, alpha: 0.035), dark: NSColor(white: 1, alpha: 0.035))
+    /// The workspace's own fills, light values as the design draws them. They are new names:
+    /// `pane` above also paints the menu-bar panel and stays as it is.
+    /// The centre column behind the clips.
+    static let canvas = adaptive(light: NSColor(white: 1, alpha: 1), dark: NSColor(white: 0.12, alpha: 1))
+    /// The sidebar on the left.
+    static let sidebar = adaptive(light: NSColor(srgbRed: 0.961, green: 0.961, blue: 0.969, alpha: 1), dark: NSColor(white: 0.15, alpha: 1))
+    /// The toolbar.
+    static let toolbar = adaptive(light: NSColor(srgbRed: 0.965, green: 0.965, blue: 0.969, alpha: 1), dark: NSColor(white: 0.16, alpha: 1))
+    /// The compact strip under the toolbar and the bottom selection bar.
+    static let strip = adaptive(light: NSColor(srgbRed: 0.969, green: 0.973, blue: 0.98, alpha: 1), dark: NSColor(white: 0.155, alpha: 1))
+    /// The inspector on the right.
+    static let inspector = adaptive(light: NSColor(srgbRed: 0.973, green: 0.973, blue: 0.98, alpha: 1), dark: NSColor(white: 0.14, alpha: 1))
+    /// A selected clip's ring and the fill behind a selected row.
+    static let selection = Color.accentColor
+    static let selectionFill = Color.accentColor.opacity(0.14)
     /// Hairlines: the line between the panes, under the clips header, above the footer.
     static let line = adaptive(light: NSColor(white: 0, alpha: 0.09), dark: NSColor(white: 1, alpha: 0.09))
     /// A clip card, the display picker, a notice.

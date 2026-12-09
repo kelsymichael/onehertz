@@ -103,6 +103,16 @@ package enum ClipSort: String, CaseIterable, Sendable {
         }
     }
 
+    /// The word on a toolbar menu: "Newest".
+    package var shortTitle: String {
+        switch self {
+        case .newest: "Newest"
+        case .oldest: "Oldest"
+        case .longest: "Longest"
+        case .largest: "Largest"
+        }
+    }
+
     /// `recordings` in this order. A recording with no length (not closed, unreadable)
     /// sorts as the shortest; ties keep newest first.
     package func sorted(_ recordings: [Recording]) -> [Recording] {
@@ -151,12 +161,15 @@ package struct MenuSettings: Equatable, Sendable {
     /// Whether the overview above the clips shows its details. The menu-bar panel and the
     /// window each keep their own.
     package var showsOverview: Bool
+    /// Where the app shows: the Dock, the menu bar, or both.
+    package var presence: Presence
 
     package init(
         playSpeed: ShareExporter.Speed = .x60, loginItem: LoginItem = .off, checksAutomatically: Bool? = nil,
         appearance: AppearanceChoice = .system, logsWindowTitles: Bool = true, layout: ClipLayout = .grid,
-        sort: ClipSort = .newest, showsOverview: Bool = false
+        sort: ClipSort = .newest, showsOverview: Bool = false, presence: Presence = Presence()
     ) {
+        self.presence = presence
         self.sort = sort
         self.showsOverview = showsOverview
         self.playSpeed = playSpeed
@@ -195,6 +208,9 @@ package struct MenuSettings: Equatable, Sendable {
         case .on: lines.append("[x] \(Self.loginTitle)")
         case .needsApproval: lines.append("[x] \(Self.loginApprovalTitle)")
         }
+        lines.append("[\(presence.showsInDock ? "x" : " ")] \(Presence.dockTitle)\(presence.dockIsLocked ? " (locked)" : "")")
+        lines.append("[\(presence.showsInMenuBar ? "x" : " ")] \(Presence.menuBarTitle)\(presence.menuBarIsLocked ? " (locked)" : "")")
+        if presence.hasLockedOne { lines.append("  note: \(Presence.lastOneNote)") }
         lines.append("[\(logsWindowTitles ? "x" : " ")] \(Self.titlesTitle)")
         lines.append("  note: \(Self.titlesNote)")
         if let checksAutomatically {
@@ -209,7 +225,21 @@ struct PreferencesPane: View {
     let update: UpdateState?
     let settings: MenuSettings
     let actions: MenuActions
+    /// Whether Done answers Escape and Quit answers ⌘Q. The workspace window binds both once,
+    /// at panel level, so it passes false; the menu-bar panel keeps them here.
+    let bindsShortcuts: Bool
     let done: () -> Void
+
+    init(
+        update: UpdateState?, settings: MenuSettings, actions: MenuActions, bindsShortcuts: Bool = true,
+        done: @escaping () -> Void
+    ) {
+        self.update = update
+        self.settings = settings
+        self.actions = actions
+        self.bindsShortcuts = bindsShortcuts
+        self.done = done
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -218,7 +248,7 @@ struct PreferencesPane: View {
                 Spacer()
                 Button("Done") { done() }
                     .buttonStyle(.borderless)
-                    .keyboardShortcut(.cancelAction)
+                    .keyboardShortcut(bindsShortcuts ? KeyboardShortcut.cancelAction : nil)
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text(MenuSettings.appearanceTitle).font(.subheadline).foregroundStyle(.secondary)
@@ -235,6 +265,21 @@ struct PreferencesPane: View {
                     Toggle(
                         settings.loginItem == .needsApproval ? MenuSettings.loginApprovalTitle : MenuSettings.loginTitle,
                         isOn: Binding(get: { settings.loginItem != .off }, set: { actions.setOpensAtLogin($0) }))
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Toggle(Presence.dockTitle, isOn: Binding(
+                        get: { settings.presence.showsInDock }, set: { actions.setShowsInDock($0) }))
+                        .disabled(settings.presence.dockIsLocked)
+                    Toggle(Presence.menuBarTitle, isOn: Binding(
+                        get: { settings.presence.showsInMenuBar }, set: { actions.setShowsInMenuBar($0) }))
+                        .disabled(settings.presence.menuBarIsLocked)
+                    if settings.presence.hasLockedOne {
+                        Text(Presence.lastOneNote)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.leading, 20)
+                    }
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Toggle(MenuSettings.titlesTitle, isOn: Binding(
@@ -267,16 +312,16 @@ struct PreferencesPane: View {
                 Button("Quit OneHertz") { actions.quit() }
                     .buttonStyle(.plain)
                     .foregroundStyle(.red)
-                    .keyboardShortcut("q")
+                    .keyboardShortcut(bindsShortcuts ? KeyboardShortcut("q") : nil)
             }
             .font(.callout)
         }
     }
 
-    static func labels(update: UpdateState?, settings: MenuSettings) -> [String] {
+    static func labels(update: UpdateState?, settings: MenuSettings, bindsShortcuts: Bool = true) -> [String] {
         var lines = ["title: Preferences; button: Done"] + settings.labels
         if let update { lines += update.labels }
-        lines += ["text: OneHertz \(OneHertz.version)", "button: Quit OneHertz (⌘Q)"]
+        lines += ["text: OneHertz \(OneHertz.version)", "button: Quit OneHertz\(bindsShortcuts ? " (⌘Q)" : "")"]
         return lines
     }
 }

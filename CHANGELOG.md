@@ -6,6 +6,41 @@ the source but not yet in a download are listed under Unreleased.
 
 ## Unreleased
 
+## 0.8.0 (alpha), 2026-12-09
+
+- **Fixed: OneHertz could quit in the middle of a recording.** Drawing the time in the
+  menu bar could fail in a way the earlier fix did not catch. The cause is found and gone.
+- **Fixed: a recording you just stopped showed no picture** until the window was reopened.
+- **Fixed: the window's close, minimise and zoom buttons sat too low.**
+- **Fixed: ⌘B and ⌘, could stop working after you typed in the filter.** ⌘B hid the
+  sidebar but would not bring it back.
+- **Show in the Dock, the menu bar, or both.** Two new checkboxes in Preferences. The menu
+  bar stays the default; the last one that is on cannot be turned off.
+- **A three-pane window.** The window is now a workspace: a sidebar with the recorder, the
+  clips in the middle and an inspector for the clip you pick. A click selects a clip and a
+  double-click plays it. The inspector shows the clip's picture, plays its share copy in
+  place and makes one when there is none. A bar under the clips stands in for the
+  inspector while it is hidden. Show or hide the sidebar with ⌘B and the inspector with
+  ⇧⌘B; the choice is kept. The menu-bar panel is unchanged.
+- **The window adapts to narrow widths.** The bar under the clips, the toolbar and the
+  strip give up words and then labels for icons instead of squeezing, and the window can
+  be narrower when the sidebar or the inspector is hidden.
+- **Play a clip where it is.** A card's round button plays its share copy in the card's
+  picture. One clip plays at a time, and it stops when you scroll away, filter, sort or
+  close the window.
+- **Lighter with a large library.** Selecting, hovering and typing in the filter no
+  longer redo the whole list; the search reads each log once; pictures load for the clip
+  you stopped on first; a player is made only when you press play; a hidden window does
+  nothing each second.
+- **Search.** ⌘F filters the clips by what was on screen. It reads each recording's log
+  and never decodes a picture. "Clear Filter" brings every clip back.
+- **One share speed.** The speed you pick applies to every clip. A made copy's button
+  reads "Open 120×" and plays it.
+- **Show in Finder to Delete…** reveals a recording's folder so you can delete it
+  yourself. OneHertz still deletes nothing.
+- **The display's name.** A new recording notes which display it was made on, in its
+  `session.json` on this Mac. It is never in a share copy.
+
 ## 0.7.2 (alpha), 2026-12-07
 
 - **Lighter while it records.** Every second of a recording, OneHertz redrew its whole
