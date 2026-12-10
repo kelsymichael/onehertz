@@ -35,6 +35,14 @@ public struct ContextSample: Codable, Sendable, Equatable {
     /// Absent on every other frame. It stays in the recording's folder: a share copy shows
     /// nothing at a pause.
     public var paused: Double? = nil
+    /// How many of `clicks` and `scrolls` software posted, not a mouse or trackpad
+    /// (`PostedInput`). Absent when nothing was counting: `hz`, and recordings from before
+    /// it was counted. Keys are not told apart.
+    public var postedClicks: Int? = nil
+    public var postedScrolls: Int? = nil
+    /// The names of the processes that posted them, so a mouse helper that posts every
+    /// scroll again can be told from a tool driving the Mac. Absent when nothing was posted.
+    public var postedBy: [String]? = nil
 }
 
 /// Samples context once per frame and appends it to a JSON-lines file.
@@ -47,6 +55,8 @@ public final class ContextLog: @unchecked Sendable {
     private let count: (CGEventType) -> UInt32
     private let titles: Bool
     private let frontWindowTitle: (pid_t) -> String?
+    private let posted: () -> PostedInput.Totals?
+    private var lastPosted: PostedInput.Totals?
     /// The title last read and whose window it was, for a repeated frame of the same app.
     private var lastTitle: (pid: pid_t, title: String?)?
 
@@ -59,14 +69,17 @@ public final class ContextLog: @unchecked Sendable {
     public convenience init(url: URL, titles: Bool = true) throws {
         try self.init(url: url, titles: titles,
                       count: { CGEventSource.counterForEventType(.combinedSessionState, eventType: $0) },
-                      frontWindowTitle: Self.frontWindowTitle(of:))
+                      frontWindowTitle: Self.frontWindowTitle(of:), posted: { PostedInput.shared.totals })
     }
 
     /// `count` returns the running total of input events of one type; `frontWindowTitle` the
-    /// title of an app's front window, asked only when `titles` is on.
+    /// title of an app's front window, asked only when `titles` is on; `posted` the running
+    /// totals of posted clicks and scrolls, nil when nothing counts them.
     init(url: URL, titles: Bool, count: @escaping (CGEventType) -> UInt32,
-         frontWindowTitle: @escaping (pid_t) -> String?) throws {
+         frontWindowTitle: @escaping (pid_t) -> String?, posted: @escaping () -> PostedInput.Totals? = { nil }) throws {
         self.count = count
+        self.posted = posted
+        lastPosted = posted()
         self.titles = titles
         self.frontWindowTitle = frontWindowTitle
         let descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_APPEND, 0o644)
@@ -107,7 +120,11 @@ public final class ContextLog: @unchecked Sendable {
             return Int(now &- before)
         }
         let anyInput = CGEventType(rawValue: ~0) ?? .null
-        return ContextSample(
+        // Posted input since the last sample; nothing for a sample whose start or end has no count.
+        let postedNow = posted()
+        let postedBefore = lastPosted
+        lastPosted = postedNow
+        var sample = ContextSample(
             frame: frame, t: seconds, wall: Date(), repeated: repeated,
             app: front?.bundleIdentifier, appName: front?.localizedName,
             idle: CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput),
@@ -116,6 +133,13 @@ public final class ContextLog: @unchecked Sendable {
             scrolls: delta(.scrollWheel),
             changed: changed,
             title: titles ? front.flatMap { title(of: $0.processIdentifier, repeated: repeated) } : nil)
+        if let postedNow, let postedBefore {
+            sample.postedClicks = max(0, postedNow.clicks - postedBefore.clicks)
+            sample.postedScrolls = max(0, postedNow.scrolls - postedBefore.scrolls)
+            let posters = postedNow.posters(since: postedBefore)
+            sample.postedBy = posters.isEmpty ? nil : posters
+        }
+        return sample
     }
 
     /// The front window's title. A repeated frame means the screen has not changed, so with

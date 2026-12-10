@@ -17,6 +17,11 @@ enum Palette {
     static let toolbar = adaptive(light: NSColor(srgbRed: 0.965, green: 0.965, blue: 0.969, alpha: 1), dark: NSColor(white: 0.16, alpha: 1))
     /// The compact strip under the toolbar and the bottom selection bar.
     static let strip = adaptive(light: NSColor(srgbRed: 0.969, green: 0.973, blue: 0.98, alpha: 1), dark: NSColor(white: 0.155, alpha: 1))
+    /// The selection bar's own surface: clearly darker than the canvas in light, clearly
+    /// lighter in dark, so the bar reads as raised above the clips.
+    static let raisedBar = adaptive(light: NSColor(srgbRed: 0.918, green: 0.922, blue: 0.937, alpha: 1), dark: NSColor(white: 0.225, alpha: 1))
+    /// The bar's top edge.
+    static let raisedBarEdge = adaptive(light: NSColor(white: 0, alpha: 0.2), dark: NSColor(white: 1, alpha: 0.2))
     /// The inspector on the right.
     static let inspector = adaptive(light: NSColor(srgbRed: 0.973, green: 0.973, blue: 0.98, alpha: 1), dark: NSColor(white: 0.14, alpha: 1))
     /// A selected clip's ring and the fill behind a selected row.

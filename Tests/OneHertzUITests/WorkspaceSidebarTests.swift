@@ -112,16 +112,17 @@ import Testing
 
     @Test func theOverviewComparesTheFilteredAppAndNotTheActionItself() {
         let apps = [SessionContext.App(name: "Notes", seconds: 1500)]
-        func overview(_ filtered: String?, _ set: ((String) -> Void)?) -> OverviewDetails {
+        func overview(_ filtered: Set<String>, _ set: ((String) -> Void)?) -> OverviewDetails {
             OverviewDetails(stats: stats, apps: apps, calendar: calendar, style: .sidebar, filteredApp: filtered, setFilter: set)
         }
         // A new closure every pass of the panel is still the same view.
-        #expect(overview(nil, { _ in }) == overview(nil, { _ in }))
-        #expect(overview(nil, { _ in }) != overview("Notes", { _ in }))
-        #expect(overview(nil, { _ in }) != overview(nil, nil))
+        #expect(overview([], { _ in }) == overview([], { _ in }))
+        #expect(overview([], { _ in }) != overview(["Notes"], { _ in }))
+        #expect(overview(["Notes"], { _ in }) != overview(["Notes", "Browser"], { _ in }))
+        #expect(overview([], { _ in }) != overview([], nil))
         #expect(OverviewApps.help("Notes", isFiltered: false) == "Show only the clips that used Notes")
-        let lines = OverviewDetails.sidebarLabels(stats: stats, apps: apps, calendar: calendar, filters: true, filteredApp: "Notes")
-        #expect(lines.last == "    button: Notes [filtering] (help: Show every clip again)")
+        let lines = OverviewDetails.sidebarLabels(stats: stats, apps: apps, calendar: calendar, filters: true, filteredApp: ["Notes"])
+        #expect(lines.last == "    button: Notes [filtering] (help: Remove the Notes filter)")
     }
 
     // MARK: Pausing

@@ -49,9 +49,10 @@ struct SelectionBar: View {
         ViewThatFits(in: .horizontal) {
             ForEach(Arrangement.ordered.indices, id: \.self) { row(Arrangement.ordered[$0]) }
         }
-        .frame(maxWidth: .infinity)
-        .background(Palette.strip.opacity(0.95))
-        .background(.regularMaterial)
+        // The whole height the panel gives it: a surface only as tall as its controls
+        // floated as a band with the canvas above and below.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .raisedBar()
         .accessibilityElement(children: .contain)
     }
 
@@ -142,8 +143,12 @@ struct SelectionBar: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.paneFont(12, .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 26, height: 26)
+                .foregroundStyle(.primary)
+                // 26, not 28: the narrowest step fits the 440 pt column with points to spare
+                // (at 28 it was one point over on the CI machine, whose text runs wider).
+                .frame(width: 26, height: 30)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.chip))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.raisedBarEdge))
                 .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -260,5 +265,14 @@ struct BarInspectButton: View {
         .buttonStyle(.plain)
         .help(SelectionBar.inspectHelp)
         .accessibilityLabel(SelectionBar.inspectTitle)
+    }
+}
+
+extension View {
+    /// The selection bar's surface: its own fill, a visible top edge and a soft shadow up
+    /// onto the clips, in light and dark.
+    func raisedBar() -> some View {
+        background(Palette.raisedBar.shadow(.drop(color: .black.opacity(0.16), radius: 7, y: -2)))
+            .overlay(alignment: .top) { Rectangle().fill(Palette.raisedBarEdge).frame(height: 1) }
     }
 }

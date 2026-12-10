@@ -1,0 +1,3 @@
+CGPreflightListenEventAccess: true  AXIsProcessTrusted: true
+event tap created: true
+global monitor created: true

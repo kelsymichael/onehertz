@@ -1,0 +1,10 @@
+mode mousetap  bundle local.spike.inputprobe
+before: CGPreflightListenEventAccess false  AXIsProcessTrusted false
+tap created: true
+after tap: CGPreflightListenEventAccess false
+global monitor created: true
+  3.0  monitor type22 posted x1
+  4.0  monitor type22 posted x9 | monitor type25 posted x10
+  6.0  monitor type22 posted x9 | monitor type25 posted x9
+  7.0  monitor type22 posted x1 | monitor type25 posted x1
+end

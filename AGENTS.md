@@ -17,6 +17,8 @@ point is Hustl, which stores a PNG per second and encodes afterwards.
   the order given, as a new file in `~/Movies/onehertz/Sessions/` (or `--out`).
 - `swift run hz recover <folder>` writes the `summary.json` a recording never got because
   it was not closed (the app quit, the Mac lost power). It reads the master, never writes it.
+- `swift run hz hands <folder>` prints the estimate of a recording's hands-on, hands-off
+  and away time (`Hands`), with each hands-off stretch.
 - `script/build_app.sh [--run]` builds the dev menu-bar app ("OneHertz Dev", bundle id
   `design.kelsy.onehertz.dev`) into a new `dist/OneHertz-<time>/OneHertz.app` and signs it
   with the identity in `.local/signing-identity` (git-ignored; a local development
@@ -63,6 +65,8 @@ repo:
   do not run them.
 - Source material (captures, exports) is locked with `chflags -R uchg` before anything
   reads it.
+- A session's sidecar is a new file beside a session the same run has just made, written
+  with `withoutOverwriting`.
 - The two writes into existing files are in `script/release.sh`, each into a file that
   same run has just made: `stapler staple` adds Apple's notarization ticket to the disk
   image, and Sparkle's `sign_update` adds its EdDSA signature to `appcast.xml`.
@@ -139,7 +143,15 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   stream's pool), and `title`, the front window's title (the frontmost app's
   first named layer-0 window in the on-screen list, trimmed, at most 200 characters; for a
   browser, the page title; a repeated frame with the same app in front keeps the last
-  title rather than asking the window server again). No typed text or URLs. Titles are logged by default so the
+  title rather than asking the window server again), and, in the app, `postedClicks`,
+  `postedScrolls` and `postedBy`: how many of the frame's clicks and scrolls software
+  posted, and the names of the processes that did. `PostedInput` counts them from an
+  AppKit global monitor, which reports each event's posting process (0 for hardware) with
+  no permission from macOS; it reads the event's type and that field only. `RecorderModel`
+  starts it with the first recording; `hz` runs no `NSApplication`, so its logs have none.
+  Keys are not told apart (that needs Input Monitoring), and software working through
+  accessibility posts nothing. Posted is not always an agent: a mouse maker's helper posts
+  every scroll of the person's wheel again, hence the names. No typed text or URLs. Titles are logged by default so the
   maintainer can see later what a clip was about; they stay in the recording's folder on
   this Mac and never go into anything shared (a share copy is only the picture; a summary
   for others names apps only). `SessionContext.usedApps` is which apps a recording used:
@@ -156,6 +168,23 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   are judged by frame size from the master's index (over 2,000 bytes at 5K, scaled by area;
   a keyframe and the five frames after it unread). It reads the log and the index, never
   the frames. Measurements: `research/2026-12-01/time-away`.
+- Hands: `Hands` estimates how much of a recording the person drove (`on`), how much went
+  on without input (`off`) and how much was away, from the log alone. In each run of 10
+  frames or more without keyboard or pointer input (`Hands.minimumFrames`), the frames
+  from the first with something happening on screen (the `TimeAway` rule) to the last are
+  hands off; time away and the lock screen are away. It is an estimate and the app says
+  so: software that drives the Mac through accessibility, or works in a terminal, sends no
+  input events, so the log cannot tell an agent from a video playing. The one counted
+  kind is `agent`: frames with a posted click and no hardware click, and the frames
+  between two such at most 10 apart with no hardware click (`Hands.agentFrames`; clicks
+  only, since a mouse helper posts scrolls; nothing for logs without `postedClicks`), shown
+  as an "Agent input" row only when there is some. Posted keys count as the person's. `offApps` names up to three apps in
+  front while hands were off (names only). A log from before `changed` gives nil.
+  `RecorderModel.readDetails` reads it with a clip's context (`ClipDetails.hands`, part of
+  the clip's stamp), and the inspector shows `HandsSection` under the info tiles: a strip
+  the length of the recording, the totals and a line on what the estimate rests on
+  (`HandsText`; the heading is "Hands", since the overview has an "Activity" chart).
+  Measurements: `research/2026-12-10/agent-input`.
 - Playback: `hz export` re-times the same compressed frames to 60 or 120 fps. Two things
   a copy needs beyond timing (`research/2026-11-30/playback-copies`): the master's
   keyframe flags, which `CMReadySampleBuffer(dataBuffer:…)` drops and `Retimer` sets again
@@ -188,7 +217,10 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   The file goes to `RecordingLibrary.sessionsFolder` (`Sessions/` beside the recordings,
   which holds no master and so is never listed as a recording), named by `sessionName`
   for the first recording, the count, height and speed, with the next free number. In
-  the window a day's heading carries `SessionButton` ("Export as One Video") when
+  the window a day's heading carries `SessionButton`, a bordered capsule that says what
+  it makes ("One Video · 10 clips → 1 min at 60×": the heading's own time is recorded time, this is
+  how long the video plays; an estimate from the recorded lengths less
+  measured time away; it steps down to "One Video", then its icon), when
   `SessionText.recordings` finds two or more closed recordings among the clips under it
   (the filtered ones when a filter is on, folded short clips included, oldest first);
   a list sorted by length or size has no days and so no button. `RecorderModel.makeSession`
@@ -204,7 +236,29 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   same `makeSession`; no player. A selected recording that is in progress, or has no
   length to read, stays selected and is left out ("3 clips · 2 can be exported"), and
   under two usable clips the button is off. It works across days and in a list sorted by
-  length or size. Sessions are not listed in the app.
+  length or size. A session file gets a sidecar, the same name with `.json` (`SessionRecord`: version, the
+  source recordings' folder names in play order, speed, height, made, video seconds,
+  recorded seconds; no paths, titles or app names; created new, never overwritten),
+  written by `RecorderModel.makeSession` and `hz session` after the export. It stays on
+  this Mac and no share copy refers to it. `RecordingLibrary.sessions(in:)` lists the
+  files in `Sessions/` (one with no sidecar from its name; unfinished or unreadable ones
+  skipped), read by `refresh()` into `RecorderModel.sessions`, never in a view body. With
+  a date sort each session is a `SessionRow` at the head of the day of its first
+  recording, newest first, with Play (the default player, `openSession`) and Show in
+  Finder; none in a flat sort or the menu-bar panel, and with a filter on only if one of
+  its clips is listed under that day. A click on a session row selects it in place of any
+  clip (`WorkspacePanel.selectedSession`, the row's id; a clip click or Escape lets go) and
+  the inspector becomes `SessionInspector`: "10 clips · 60×", when it was made, a Recorded
+  tile (the clips' recorded time) beside a Plays tile ("1 min 4 sec at 60×"), the height
+  and size, Play and Show in Finder, and the clips in play order from the sidecar and the
+  clips already listed (one not listed by the moment its folder name gives); a file with
+  no sidecar says so. It opens no file, makes no player, and there is no selection bar for
+  it. `SessionPlacement.rows` runs inside the derive and
+  `sessions` is part of the derive key (`aMadeVideoJoinsTheKeyButSelectionStillRunsNoPass`).
+  When `SessionMatch.existing` finds a session whose sidecar sources are exactly these
+  clips in order at the current speed, the heading's button, the inspector and the bar
+  read "Open One Video" and play that file instead of making another; a file with no
+  sidecar never matches.
 - Pictures: a recording's card shows `Thumbnail.image`, one frame of the master decoded by
   `AVAssetImageGenerator`, 640 px on its longer side unless asked otherwise, 8-bit Display
   P3. It asks for `Thumbnail.representativeSecond` (the middle of the longest stretch that
@@ -274,7 +328,9 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   inspector (`ClipInspector`, with `InspectorPlayer`). With the inspector hidden a
   `SelectionBar` under the clips takes the selected clip's speed, Export, Inspect and
   icons; with the sidebar hidden a compact `WorkspaceStrip` under the toolbar keeps Record
-  and the state. The window opens at 1240 x 820 and its frame is autosaved as
+  and the state. Its "Stats & Display" is a quiet-filled button (an "on" fill while open)
+  and the popover is anchored to that button, in the labelled and the icon arrangement;
+  `showsDetails` lives in the strip, outside the `ViewThatFits`, so a resize keeps it. The window opens at 1240 x 820 and its frame is autosaved as
   `OneHertzWorkspace`. Its smallest size is 440 x 560 whatever is shown, and the panels
   answer the width. The two kept settings are what the person wants; what is drawn is
   `WorkspaceLayout.fitted(to:)` that width, so the centre column is never under
@@ -287,8 +343,23 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   does (`WindowReach.widen`; the left edge stays unless the screen ends, never wider than
   the screen, nothing in full screen). The panel keeps the width only as the last breakpoint
   passed (`WorkspaceLayout.step`), so a drag redraws it when a column comes or goes, not at
-  every point. `WorkspaceTypesTests` holds the fitting; the `workspace-fit-bar` and
-  `-fit-strip` scenes draw every column wanted one point under each breakpoint. Nothing
+  every point. A column that comes or goes slides at its full width past the window's edge
+  (`.move` on the sidebar and the inspector) while the centre takes the room, the selection
+  bar slides off the bottom and the strip fades on the centre's moving edge (an offset of
+  the sidebar's width: a view that arrives is laid out where it will end, and a strip that
+  only faded stood over the sidebar still sliding out), all on `Motion.column` (an ease-out with
+  no ease-in, 0.42 s; `research/2026-12-10/panel-motion`), set by one `.animation` on the
+  columns for a change of `shown`. Each sliding part is a `geometryGroup` (`movesAsOnePiece`),
+  so its insides are placed once and only the whole moves: without it a button's words
+  stood apart from the button on the way in, and a `transaction` that took the animation
+  from the insides took it from the slide too. Nothing animates with Reduce Motion on or while the
+  person drags the window's edge (`WindowReach.isResizing`). `WorkspaceTypesTests` holds the fitting; the `workspace-fit-bar` and
+  `-fit-strip` scenes draw every column wanted one point under each breakpoint. Both bars
+  (`SelectionBar`, `SeveralClipsBar`) draw `.raisedBar()`: a `Palette.raisedBar` fill, a
+  1 pt top edge and an upward shadow, over the whole height the panel gives the bar
+  (`maxHeight: .infinity` before it; without that the surface was a band as tall as the
+  controls with canvas above and below), with filled and outlined icon buttons;
+  `WorkspaceMetrics.selectionBarHeight` is 60. Nothing
   squeezes: the selection bar, the toolbar
   and the strip each step down through ordered arrangements in a `ViewThatFits`, widest
   first. The bar (`SelectionBar.Arrangement.ordered`) drops the metadata line, then turns
@@ -300,18 +371,32 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   that the narrowest step of each fits the smallest centre column; the `workspace-w440` to
   `-w760`, `workspace-bar-min`, `-bar-900` and `-all-min` snapshot scenes draw them. In
   the window a click selects a clip (⌘-click and ⇧-click select several, see Sessions) and a
-  double-click plays its share copy; Escape clears a filter, then the selection. There is
+  double-click plays its share copy; Escape clears the filter's text, then the chips, then the selection. There is
   one share speed for every clip (`MenuSettings.playSpeed`, set from the bar or a tile).
   The inspector plays the share copy of that speed inline and makes one first when there is
-  none; it never plays the 1 fps master. A clip's search text holds its `usedApps`
+  none; it never plays the 1 fps master. For this app's own recording in progress it draws
+  the live preview instead, through `Clip.livePicture` read by `ClipPicture` inside
+  `InspectorPlayer`'s still picture (no player, no play button, no read in the panel;
+  `theInspectorOfTheRecordingInProgressDrawsTheLivePictureInItsLeaf`). A clip's search text holds its `usedApps`
   (`ClipDetails.apps`, read with its context line, in memory), so a filter by an app's name
   finds every clip that used it, not only the ones it led. Each row of the overview's "Apps
   in front" (the sidebar and the strip's popover; not the menu-bar panel, which has no
-  filter) is a button that sets the filter to the app's name, and the row whose name is
-  the whole filter (`WorkspaceSearch.filteredApp`) is marked and clears it. The row works
-  out the new filter from that compared value: `OverviewDetails` compares `filteredApp`
-  and never the `setFilter` closure. The filter is the ordinary text match, so "Code"
-  also finds Xcode, and a listed app that no clip had in front for a minute finds none.
+  filter) is a button that toggles that app's filter chip, and every row whose app has a
+  chip is marked. `OverviewDetails` compares `filteredApp` (a `Set<String>`) and never the
+  `setFilter` closure. `ClipFilters` holds the chips: apps (an exact name in `usedApps`,
+  never a substring, so a Code chip does not find Xcode), day (Today, Yesterday, Last 7
+  days, from `Recording.created` against the key's start of today), length (Under 1 min,
+  1–30 min, Over 30 min, from the summary's seconds; none for a recording in progress),
+  display (`displayName`; the menu has a Display section only with two or more names),
+  the states Has copy and Not closed (also cut short), and agent input
+  (`hands.seconds(.agent) > 0`). Each kind is ORed inside itself, kinds are ANDed, and
+  the text field, still the substring match, is ANDed in; the row's order is apps, day,
+  length, display, states, agent input. The chips sit in a row under the clips header only while
+  one is on (an × per chip, "Clear All" from two, scrolling sideways), and a "Filter" menu
+  at the header's right offers them all. Chips are kept for the session only, are part of
+  the derive key (a toggle is one filter pass and no new `Base`;
+  `aChipToggleMakesOneFilterPassAndNoNewBase`) and ask for every recording's context once,
+  as a search does; day and length chips alone ask for none (`ClipFilters.needsContext`). A listed app that no clip had in front for a minute finds none.
   Export is `RecorderModel.make`: it makes the copy
   and opens nothing, refuses while any copy of that recording is being made, and the
   button then reads "Open 120×" and plays it with `play`. The filter reads context only
@@ -349,7 +434,7 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   display name, used apps, export kind and fraction), sort, primary, query, unfolded days, the start
   of today (not the moment) and the calendar (`selectionPreferencesAndPlayingStateRunNoPass`,
   `theKeyFollowsTheDayNotTheMoment`). Hover is local to the card (`pointerIsOver`). A search
-  asks for every recording's context once, when the filter goes from empty to used, and
+  asks for every recording's context once, when the filter (text or chips) goes from empty to used, and
   later only for new recordings (`WorkspacePanel.contextRequests`); a keystroke filters
   search text built once per unfiltered list (`WorkspaceDerivedCache.Base`;
   `sixKeystrokesMakeOneBaseSixFiltersAndOneRoundOfAsks`). Finished context reads are
@@ -372,8 +457,19 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   with the window, the clip grid adding columns. The left pane (`CapturePane`) has the
   state, a preview card, Record / Stop Capture, the display picker
   (`ScreenRecorder.Options.displayID`, kept in user defaults; the main display when the
-  chosen one is away), "Every 1 second" (fixed: the product is named for 1 Hz) and Speed,
-  the share-copy speed a click plays (60x unless changed). The preview card shows the
+  chosen one is away), and "Every 1 second" (fixed: the product is named for 1 Hz): capture
+  facts only. Speed, the share-copy speed a click plays (60x unless changed), is a menu in
+  the clips header after sort ("Play at 60×"); what follows the fixed controls there steps
+  down in a `ViewThatFits` and never drops the count and size: "60×", Finder as its
+  icon, the CLIPS title gone (what the 584 pt panel shows), and last the summary
+  shortened to "128 · 12.34 GB" (`ClipsPane.shortened`). The preview card and the footers state no speed
+  or copy length (`SpeedLivesWithTheClipsTests`); the sidebar's footer is the masters'
+  size and Quit. The display is a picker only
+  when there is something to choose (idle, more than one display); otherwise
+  `DisplayButton` is the display's name as plain text, with no box. Beside Pause or Resume
+  the stop button says "Stop" when "Stop Capture" does not fit with its margins
+  (`RecordButtonStyle.shortTitle`, a `ViewThatFits` inside the one button); VoiceOver
+  still reads "Stop Capture". The preview card shows the
   newest frame (`ScreenRecorder.preview()`, every 2 s) only while recording, and is made
   only while the window or the menu-bar panel is on screen (`WindowVisibility`, from the
   window's occlusion state; a recording runs all day with both closed); at rest it is
@@ -403,7 +499,10 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   orders the list in `MenuPanel`, from the sort menu in the clips header. By date,
   `ClipSection` puts the clips under day headings with the day's total ("Today · 47 min ·
   5 clips") and folds a day's brief clips (under a minute, closed cleanly, no copy; two or
-  more) into one row the person can open; by length or size the list is flat. This app's own recording in progress shows the live preview. Click plays the share copy; under the pointer a
+  more) into one `FoldRow`, a disclosure button directly under the day's heading (and under
+  its session rows), in the window and the menu-bar panel: chevron right and "Show 3 clips
+  under a minute · 1 min", chevron down and "Hide …" when open; it stays in place, so it
+  also folds them away; by length or size the list is flat. This app's own recording in progress shows the live preview. Click plays the share copy; under the pointer a
   share menu of the other speeds and the two full-size copies, each named by how long it
   plays, and a folder button; right-click offers all of them. Pictures and context stay in
   memory; nothing is written.
@@ -507,6 +606,12 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
 `research/<date>/` holds dated measurement records and the throwaway sources that
 produced them. They are evidence, not product code: add a new dated folder instead of
 editing an old one.
+
+A signal meant to tell two sources apart (a person's input from software's) is sampled
+during the maintainer's ordinary use, with both sources present, before code rests on it.
+Posted scrolls were built into the recorder as a sign of an agent from runs made while
+nobody was at the Mac; a 45-second sample of ordinary use then showed a mouse helper
+posting every scroll of the wheel (`research/2026-12-10/agent-input`).
 
 A fix for a fault that comes and goes is run under the program that reproduces the fault:
 the old code failing and the new code passing in the same minutes. When the fault cannot

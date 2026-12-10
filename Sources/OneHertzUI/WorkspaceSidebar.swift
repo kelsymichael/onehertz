@@ -21,7 +21,7 @@ struct LiveWorkspaceSidebar: View {
     let actions: MenuActions
     let setShowsPreferences: (Bool) -> Void
     /// The app the clips are filtered by, and how an app's row sets the filter.
-    var filteredApp: String? = nil
+    var filteredApp: Set<String> = []
     var setFilter: ((String) -> Void)? = nil
 
     /// Whether this window is on screen (shown, not fully covered, not closed). While it is
@@ -36,14 +36,14 @@ struct LiveWorkspaceSidebar: View {
             totalBytes: totalBytes, showsPreferences: showsPreferences, actions: actions,
             setShowsPreferences: setShowsPreferences, filteredApp: filteredApp, setFilter: setFilter
         ) {
-            PreviewCard(state: shown, image: now.map(\.preview) ?? preview, speed: settings.playSpeed)
+            PreviewCard(state: shown, image: now.map(\.preview) ?? preview)
         }
         .background(WindowVisibility { windowShown = $0 })
     }
 }
 
 /// State, preview card, Record, display picker, the always-open overview and the footer
-/// ("120× · 3.04 GB", Quit). The gear swaps it for `PreferencesPane`.
+/// ("3.04 GB", Quit). The gear swaps it for `PreferencesPane`.
 struct WorkspaceSidebar: View {
     let state: CaptureState
     let preview: CGImage?
@@ -57,7 +57,7 @@ struct WorkspaceSidebar: View {
     let actions: MenuActions
     let setShowsPreferences: (Bool) -> Void
     /// The app the clips are filtered by, and how an app's row sets the filter.
-    var filteredApp: String? = nil
+    var filteredApp: Set<String> = []
     var setFilter: ((String) -> Void)? = nil
 
     var body: some View {
@@ -66,7 +66,7 @@ struct WorkspaceSidebar: View {
             totalBytes: totalBytes, showsPreferences: showsPreferences, actions: actions,
             setShowsPreferences: setShowsPreferences, filteredApp: filteredApp, setFilter: setFilter
         ) {
-            PreviewCard(state: state, image: preview, speed: settings.playSpeed)
+            PreviewCard(state: state, image: preview)
         }
     }
 
@@ -76,11 +76,11 @@ struct WorkspaceSidebar: View {
     /// What a person reads in the sidebar, in order.
     static func labels(
         state: CaptureState, update: UpdateState?, settings: MenuSettings, stats: UsageStats, apps: [SessionContext.App]?,
-        calendar: Calendar, totalBytes: Int, preview: Bool, showsPreferences: Bool, filteredApp: String? = nil
+        calendar: Calendar, totalBytes: Int, preview: Bool, showsPreferences: Bool, filteredApp: Set<String> = []
     ) -> [String] {
         if showsPreferences { return PreferencesPane.labels(update: update, settings: settings, bindsShortcuts: false) }
         var lines = ["header: OneHertz \(state.status); button: Preferences (help: \(preferencesHelp))"]
-        lines += PreviewCard.labels(state: state, speed: settings.playSpeed, hasImage: preview)
+        lines += PreviewCard.labels(state: state, hasImage: preview)
         lines.append("button: \(state.recordTitle) (⌘R)\(state.canToggle ? "" : " (dimmed)"); help: \(state.recordHelp)")
         lines += PauseButton.labels(state: state)
         if state.choosesDisplay {
@@ -91,7 +91,7 @@ struct WorkspaceSidebar: View {
         }
         lines += OverviewDetails.sidebarLabels(stats: stats, apps: apps, calendar: calendar, filters: true, filteredApp: filteredApp)
         if let update, update.status.isWorthShowing { lines += update.labels }
-        lines.append("footer: \(WorkspaceText.footer(speed: settings.playSpeed, bytes: totalBytes)); button: Quit (help: \(quitHelp))")
+        lines.append("footer: \(WorkspaceText.footer(bytes: totalBytes)); button: Quit (help: \(quitHelp))")
         return lines
     }
 }
@@ -110,7 +110,7 @@ private struct SidebarFrame<Preview: View>: View {
     let actions: MenuActions
     let setShowsPreferences: (Bool) -> Void
     /// The app the clips are filtered by, and how an app's row sets the filter.
-    var filteredApp: String? = nil
+    var filteredApp: Set<String> = []
     var setFilter: ((String) -> Void)? = nil
     @ViewBuilder let preview: Preview
 
@@ -199,10 +199,10 @@ private struct SidebarFrame<Preview: View>: View {
 
     private var footer: some View {
         HStack {
-            Text(WorkspaceText.footer(speed: settings.playSpeed, bytes: totalBytes))
+            Text(WorkspaceText.footer(bytes: totalBytes))
                 .font(.paneFont(11).monospaced())
                 .foregroundStyle(.secondary)
-                .help("An hour plays in \(MenuSettings.hourPlays(at: settings.playSpeed))")
+                .help("The masters' total size")
             Spacer()
             Button("Quit") { actions.quit() }
                 .buttonStyle(.plain)

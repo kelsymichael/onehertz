@@ -47,16 +47,16 @@ import Testing
                 session: session, now: Self.start.addingTimeInterval(3600)
             ).labels
         }
-        #expect(labels(nil).contains { $0.hasPrefix("  button: Export as One Video (help: Make one 120× video of these 2 clips") })
+        #expect(labels(nil).contains { $0.hasPrefix("  button: One Video · 2 clips → 10 sec at 120× (help: Make one 120× video of these 2 clips") })
         let making = labels(SessionExport(recordings: ["a", "b"].reduce(into: Set<Recording.ID>()) { set, name in
             set.insert(recordings.first { $0.name == name }!.id)
         }, fraction: 0.25))
         #expect(making.contains("  Making one video… 25%"))
-        #expect(!making.contains { $0.contains("button: Export as One Video") })
+        #expect(!making.contains { $0.contains("button: One Video") })
         // Another set is being made: the button waits.
         let other = labels(SessionExport(recordings: ["elsewhere"]))
-        #expect(other.contains { $0.hasPrefix("  button: Export as One Video (dimmed) (help: Another video is being made)") })
+        #expect(other.contains { $0.hasPrefix("  button: One Video · 2 clips → 10 sec at 120× (dimmed) (help: Another video is being made)") })
         // One clip in the day: no button.
-        #expect(!labels(nil, [recordings[0]]).contains { $0.contains("Export as One Video") })
+        #expect(!labels(nil, [recordings[0]]).contains { $0.contains("button: One Video") })
     }
 }

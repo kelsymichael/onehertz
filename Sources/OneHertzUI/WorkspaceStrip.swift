@@ -14,7 +14,7 @@ struct WorkspaceStrip: View {
     let settings: MenuSettings
     let actions: MenuActions
     /// The app the clips are filtered by, and how an app's row in the popover sets the filter.
-    var filteredApp: String? = nil
+    var filteredApp: Set<String> = []
     var setFilter: ((String) -> Void)? = nil
 
     @State private var showsDetails = false
@@ -41,20 +41,22 @@ struct WorkspaceStrip: View {
         .padding(.horizontal, 14)
         .frame(maxHeight: .infinity)
         .background(Palette.strip)
-        .popover(isPresented: $showsDetails, arrowEdge: .bottom) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    DisplayButton(state: state, choose: actions.chooseDisplay)
-                    OverviewDetails(
-                        stats: stats, apps: apps, calendar: calendar, style: .sidebar, filteredApp: filteredApp,
-                        setFilter: setFilter)
-                }
-                .padding(14)
-                .onAppear { actions.wantOverview() }
+    }
+
+    /// The popover's content, unchanged.
+    private var details: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                DisplayButton(state: state, choose: actions.chooseDisplay)
+                OverviewDetails(
+                    stats: stats, apps: apps, calendar: calendar, style: .sidebar, filteredApp: filteredApp,
+                    setFilter: setFilter)
             }
-            .frame(width: 258)
-            .frame(maxHeight: 560)
+            .padding(14)
+            .onAppear { actions.wantOverview() }
         }
+        .frame(width: 258)
+        .frame(maxHeight: 560)
     }
 
     func row(_ arrangement: Arrangement) -> some View {
@@ -95,10 +97,16 @@ struct WorkspaceStrip: View {
                 .padding(.horizontal, arrangement.detailsAreLabelled ? 8 : 0)
                 .frame(minWidth: arrangement.detailsAreLabelled ? 0 : 28, minHeight: 25)
                 .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(showsDetails ? Palette.hover : .clear))
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(showsDetails ? WorkspaceToolbar.activeFill : WorkspaceToolbar.fieldFill))
                 .fixedSize()
             }
             .buttonStyle(.plain)
+            // Anchored to the button itself, so the arrow points at it. Only the arrangement ViewThatFits
+            // shows is in the view tree, and `showsDetails` lives in the strip, so a resize that swaps
+            // arrangements keeps the state and the new button presents it.
+            .popover(isPresented: $showsDetails, arrowEdge: .bottom) { details }
             .help(Self.detailsHelp)
             .accessibilityLabel(Self.detailsTitle)
         }

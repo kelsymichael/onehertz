@@ -1,0 +1,74 @@
+AXIsProcessTrusted: true  CGPreflightPostEventAccess: true
+baseline 0.4 s, nothing posted   hid: keyDown=3 scroll=0 leftDown=2 moved=52   combined: keyDown=3 scroll=0 leftDown=2 moved=52
+10 scroll source=nil tap=cghidEventTap
+    hid: keyDown=1 scroll=10 leftDown=0 moved=28
+    combined: keyDown=1 scroll=10 leftDown=0 moved=28
+10 scroll source=nil tap=cgSessionEventTap
+    hid: keyDown=3 scroll=0 leftDown=0 moved=0
+    combined: keyDown=3 scroll=10 leftDown=0 moved=0
+10 scroll source=nil tap=cgAnnotatedSessionEventTap
+    hid: keyDown=1 scroll=0 leftDown=0 moved=44
+    combined: keyDown=1 scroll=0 leftDown=0 moved=44
+10 scroll source=hidSystemState tap=cghidEventTap
+    hid: keyDown=0 scroll=10 leftDown=0 moved=112
+    combined: keyDown=0 scroll=10 leftDown=0 moved=112
+10 scroll source=hidSystemState tap=cgSessionEventTap
+    hid: keyDown=0 scroll=0 leftDown=0 moved=73
+    combined: keyDown=0 scroll=10 leftDown=0 moved=73
+10 scroll source=hidSystemState tap=cgAnnotatedSessionEventTap
+    hid: keyDown=1 scroll=0 leftDown=1 moved=11
+    combined: keyDown=1 scroll=0 leftDown=1 moved=11
+10 scroll source=combinedSessionState tap=cghidEventTap
+    hid: keyDown=5 scroll=10 leftDown=0 moved=0
+    combined: keyDown=5 scroll=10 leftDown=0 moved=0
+10 scroll source=combinedSessionState tap=cgSessionEventTap
+    hid: keyDown=1 scroll=0 leftDown=0 moved=0
+    combined: keyDown=1 scroll=10 leftDown=0 moved=0
+10 scroll source=combinedSessionState tap=cgAnnotatedSessionEventTap
+    hid: keyDown=2 scroll=0 leftDown=0 moved=8
+    combined: keyDown=2 scroll=0 leftDown=0 moved=8
+10 scroll source=privateState tap=cghidEventTap
+    hid: keyDown=0 scroll=10 leftDown=2 moved=132
+    combined: keyDown=0 scroll=10 leftDown=2 moved=132
+10 scroll source=privateState tap=cgSessionEventTap
+    hid: keyDown=0 scroll=0 leftDown=1 moved=80
+    combined: keyDown=0 scroll=10 leftDown=1 moved=80
+10 scroll source=privateState tap=cgAnnotatedSessionEventTap
+    hid: keyDown=2 scroll=0 leftDown=0 moved=0
+    combined: keyDown=2 scroll=0 leftDown=0 moved=0
+10 key source=nil tap=cghidEventTap
+    hid: keyDown=17 scroll=0 leftDown=0 moved=0
+    combined: keyDown=17 scroll=0 leftDown=0 moved=0
+10 key source=nil tap=cgSessionEventTap
+    hid: keyDown=2 scroll=0 leftDown=1 moved=97
+    combined: keyDown=12 scroll=0 leftDown=1 moved=97
+10 key source=nil tap=cgAnnotatedSessionEventTap
+    hid: keyDown=1 scroll=0 leftDown=0 moved=0
+    combined: keyDown=1 scroll=0 leftDown=0 moved=0
+10 key source=hidSystemState tap=cghidEventTap
+    hid: keyDown=10 scroll=10 leftDown=1 moved=108
+    combined: keyDown=10 scroll=10 leftDown=1 moved=108
+10 key source=hidSystemState tap=cgSessionEventTap
+    hid: keyDown=1 scroll=0 leftDown=1 moved=104
+    combined: keyDown=11 scroll=0 leftDown=1 moved=104
+10 key source=hidSystemState tap=cgAnnotatedSessionEventTap
+    hid: keyDown=0 scroll=0 leftDown=1 moved=27
+    combined: keyDown=0 scroll=0 leftDown=1 moved=27
+10 key source=combinedSessionState tap=cghidEventTap
+    hid: keyDown=11 scroll=0 leftDown=1 moved=52
+    combined: keyDown=11 scroll=0 leftDown=1 moved=52
+10 key source=combinedSessionState tap=cgSessionEventTap
+    hid: keyDown=0 scroll=0 leftDown=0 moved=0
+    combined: keyDown=10 scroll=0 leftDown=0 moved=0
+10 key source=combinedSessionState tap=cgAnnotatedSessionEventTap
+    hid: keyDown=0 scroll=0 leftDown=0 moved=0
+    combined: keyDown=0 scroll=0 leftDown=0 moved=0
+10 key source=privateState tap=cghidEventTap
+    hid: keyDown=10 scroll=0 leftDown=1 moved=127
+    combined: keyDown=10 scroll=0 leftDown=1 moved=127
+10 key source=privateState tap=cgSessionEventTap
+    hid: keyDown=0 scroll=0 leftDown=0 moved=25
+    combined: keyDown=10 scroll=0 leftDown=0 moved=25
+10 key source=privateState tap=cgAnnotatedSessionEventTap
+    hid: keyDown=2 scroll=0 leftDown=1 moved=88
+    combined: keyDown=2 scroll=0 leftDown=1 moved=88

@@ -35,6 +35,9 @@ package final class RecorderModel {
     package private(set) var recordings: [Recording] = [] {
         didSet { recordingsByID = Dictionary(recordings.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) }
     }
+    /// The videos made of several recordings, newest first, read with the library by
+    /// `refresh()` (one directory listing and a small JSON file each).
+    package private(set) var sessions: [SessionCopy] = []
     /// The same recordings by id, so a queue never scans the list.
     @ObservationIgnored private var recordingsByID: [String: Recording] = [:]
     /// The displays that can be recorded, the main display (the one with the menu bar) first.
@@ -162,6 +165,8 @@ package final class RecorderModel {
     private var displayNames: [String: String] = [:]
     /// The apps each closed recording used, read with its context: names only.
     private var usedApps: [String: [String]] = [:]
+    /// Each closed recording's hands-on and hands-off time, read with its context.
+    private var hands: [String: Hands] = [:]
     /// Recordings whose context was read, even when it named nothing.
     @ObservationIgnored private var contextRead: Set<String> = []
     /// Clips that came into view and wait for their details, and those being read.
@@ -177,6 +182,7 @@ package final class RecorderModel {
     @ObservationIgnored private var pendingContext: [String: String] = [:]
     @ObservationIgnored private var pendingNames: [String: String] = [:]
     @ObservationIgnored private var pendingApps: [String: [String]] = [:]
+    @ObservationIgnored private var pendingHands: [String: Hands] = [:]
     @ObservationIgnored private var publishTimer: Task<Void, Never>?
     static let publishSeconds = 0.25
     /// How many times the context lines and display names were written: a test reads it.
@@ -425,6 +431,8 @@ package final class RecorderModel {
         options.displayID = recordedDisplay?.id
         options.displayName = recordedDisplay?.name
         options.logsWindowTitles = logsWindowTitles
+        // Count posted clicks and scrolls from here on, for the log (`PostedInput`).
+        PostedInput.shared.start()
         let recorder = ScreenRecorder(folder: folder, options: options)
         do {
             session = try await recorder.start { [weak self] reason in
@@ -589,6 +597,8 @@ package final class RecorderModel {
         if day != listedDay { listedDay = day }
         let listed = RecordingLibrary.recordings(in: root, limit: .max, active: folder).map(withRecovered).map(withAway)
         if listed != recordings { recordings = listed }
+        let madeSessions = RecordingLibrary.sessions(in: root)
+        if madeSessions != sessions { sessions = madeSessions }
         let connected = Self.connectedDisplays()
         if connected != displays { displays = connected }
         let login = Self.currentLoginItem()
@@ -607,6 +617,8 @@ package final class RecorderModel {
         pendingNames = pendingNames.filter { ids.contains($0.key) }
         usedApps = usedApps.filter { ids.contains($0.key) }
         pendingApps = pendingApps.filter { ids.contains($0.key) }
+        hands = hands.filter { ids.contains($0.key) }
+        pendingHands = pendingHands.filter { ids.contains($0.key) }
         copyURLs = Self.playableShareURLs(recordings)
         contextRead.formIntersection(ids)
         wanted.retain(ids)
@@ -637,7 +649,7 @@ package final class RecorderModel {
         }
         return ClipDetails(
             picture: pictures[recording.id], context: contextLines[recording.id], displayName: displayNames[recording.id],
-            apps: usedApps[recording.id] ?? [])
+            apps: usedApps[recording.id] ?? [], hands: hands[recording.id])
     }
 
     /// A clip came into view: read its picture and context if they are not in memory.
@@ -701,7 +713,7 @@ package final class RecorderModel {
             let knownDisplays = displays
             if needsPicture { pictureReads += 1; pictureReadOrder.append(id) } else if pictures[id] == nil { readingContextOnly.insert(id) }
             Task {
-                let (picture, context, displayName, apps) = await Self.readDetails(
+                let (picture, context, displayName, apps, measuredHands) = await Self.readDetails(
                     of: recording, away: away, picture: needsPicture, context: needsContext, displays: knownDisplays)
                 reading.subtract([id])
                 readingContextOnly.subtract([id])
@@ -714,6 +726,7 @@ package final class RecorderModel {
                     contextRead.insert(id)
                     if let line { pendingContext[id] = line }
                     if !apps.isEmpty { pendingApps[id] = apps }
+                    if let measuredHands { pendingHands[id] = measuredHands }
                 }
                 if let displayName { pendingNames[id] = displayName }
                 if (needsPicture && picture == nil) || (needsContext && context == nil) {
@@ -724,7 +737,8 @@ package final class RecorderModel {
                 // for the others unless this was the last of them.
                 if needsPicture || (reading.isEmpty && wanted.isEmpty && wantedContext.isEmpty) {
                     publishContext()
-                } else if publishTimer == nil, !pendingContext.isEmpty || !pendingNames.isEmpty || !pendingApps.isEmpty {
+                } else if publishTimer == nil,
+                          !pendingContext.isEmpty || !pendingNames.isEmpty || !pendingApps.isEmpty || !pendingHands.isEmpty {
                     publishTimer = Task {
                         try? await Task.sleep(for: .seconds(Self.publishSeconds))
                         publishContext()
@@ -738,10 +752,12 @@ package final class RecorderModel {
     private func publishContext() {
         publishTimer?.cancel()
         publishTimer = nil
-        guard !pendingContext.isEmpty || !pendingNames.isEmpty || !pendingApps.isEmpty else { return }
+        guard !pendingContext.isEmpty || !pendingNames.isEmpty || !pendingApps.isEmpty || !pendingHands.isEmpty else { return }
         contextLines.merge(pendingContext) { _, new in new }
         displayNames.merge(pendingNames) { _, new in new }
         usedApps.merge(pendingApps) { _, new in new }
+        hands.merge(pendingHands) { _, new in new }
+        pendingHands = [:]
         pendingContext = [:]
         pendingNames = [:]
         pendingApps = [:]
@@ -766,9 +782,11 @@ package final class RecorderModel {
     /// and the apps the recording used (`SessionContext.usedApps`, from the same read of the
     /// log as the line). The context is `.some(nil)` when the log was read but named nothing.
     /// The display name comes with the context: both are small files, no frame is decoded.
+    /// So do the hands (`Hands.read`, the same log read once more), nil when the log has no
+    /// measure of change.
     nonisolated private static func readDetails(
         of recording: Recording, away: TimeAway?, picture: Bool, context: Bool, displays: [DisplayChoice]
-    ) async -> (CGImage?, String??, String?, [String]) {
+    ) async -> (CGImage?, String??, String?, [String], Hands?) {
         let second = Thumbnail.representativeSecond(frames: recording.summary?.frames ?? 0, away: away)
         let image = picture
             ? try? await Thumbnail.image(master: recording.folder.master, at: second, maxPixelSize: pictureSize)
@@ -776,7 +794,8 @@ package final class RecorderModel {
         let read: SessionContext?? = context ? try? SessionContext.read(folder: recording.folder, away: away) : nil
         let line: String?? = read.map { $0?.line }
         let apps = (read ?? nil)?.usedApps ?? []
-        return (image, line, context ? displayName(of: recording, displays: displays) : nil, apps)
+        let hands = context ? ((try? Hands.read(folder: recording.folder, away: away ?? .none)) ?? nil) : nil
+        return (image, line, context ? displayName(of: recording, displays: displays) : nil, apps, hands)
     }
 
     /// The name the display had when the recording was made: the one in `session.json`, else
@@ -990,12 +1009,15 @@ package final class RecorderModel {
                 }
                 let output = RecordingLibrary.newSessionURL(
                     in: sessions, first: chosen[0].name, clips: chosen.count, speed: preset.speed, height: preset.height)
-                _ = try await ShareExporter.export(sources: sources, to: output, preset: preset) { fraction in
+                let result = try await ShareExporter.export(sources: sources, to: output, preset: preset) { fraction in
                     Task { @MainActor in
                         guard let now = self.sessionExport, fraction > now.fraction else { return }
                         self.sessionExport?.fraction = fraction
                     }
                 }
+                // The video is made; a sidecar that cannot be written must not hide it.
+                try? SessionRecord(sources: sources, preset: preset, result: result).writeNew(beside: output)
+                refresh()
                 NSWorkspace.shared.activateFileViewerSelecting([output])
             } catch {
                 notice = Notice(text: error.localizedDescription)
@@ -1009,6 +1031,17 @@ package final class RecorderModel {
         // A report can arrive after its export has ended, or behind a later one.
         guard exports[key] != nil else { return }
         exportProgress[key] = max(fraction, exportProgress[key] ?? 0)
+    }
+
+    /// Plays a made session video in the default player. Only a file in the list.
+    func openSession(_ url: URL) {
+        guard sessions.contains(where: { $0.url == url }) else { return }
+        openFile(url)
+    }
+
+    func revealSession(_ url: URL) {
+        guard sessions.contains(where: { $0.url == url }) else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     private func openFile(_ url: URL) {

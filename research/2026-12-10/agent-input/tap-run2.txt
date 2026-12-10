@@ -1,0 +1,38 @@
+CGPreflightListenEventAccess: true  AXIsProcessTrusted: true
+event tap created: true
+global monitor created: true
+   1.0  monitor leftDown pid=0 state=1 x1 | tap keyDown pid=0 state=1 x2 | tap leftDown pid=0 state=1 x1
+   2.0  monitor leftDown pid=0 state=1 x1 | monitor scroll pid=posted state=0 x1 | tap leftDown pid=0 state=1 x1 | tap scroll pid=posted state=0 x10
+   3.0  monitor scroll pid=posted state=0 x1 | tap keyDown pid=0 state=1 x1 | tap scroll pid=posted state=0 x10
+   4.0  tap keyDown pid=0 state=1 x2
+   5.0  tap keyDown pid=0 state=1 x2
+   7.0  monitor scroll pid=posted state=1 x1 | tap scroll pid=posted state=1 x10
+   8.0  monitor scroll pid=posted state=1 x2 | tap scroll pid=posted state=1 x10
+   9.0  monitor leftDown pid=0 state=1 x1 | tap leftDown pid=0 state=1 x1
+  10.0  tap keyDown pid=0 state=1 x1
+  11.0  monitor scroll pid=posted state=0 x1 | tap keyDown pid=0 state=1 x2 | tap scroll pid=posted state=0 x10
+  12.0  tap keyDown pid=0 state=1 x3
+  13.0  monitor scroll pid=posted state=0 x1 | tap keyDown pid=0 state=1 x1 | tap scroll pid=posted state=0 x10
+  14.0  tap keyDown pid=0 state=1 x1
+  15.0  tap keyDown pid=0 state=1 x1
+  16.0  monitor leftDown pid=0 state=1 x1 | monitor scroll pid=posted state=1104933720 x1 | tap leftDown pid=0 state=1 x1 | tap scroll pid=posted state=1104933720 x10
+  17.0  monitor leftDown pid=0 state=1 x1 | monitor scroll pid=posted state=1104933720 x1 | tap leftDown pid=0 state=1 x1 | tap scroll pid=posted state=1104933720 x10
+  18.0  monitor leftDown pid=0 state=1 x1 | tap keyDown pid=0 state=1 x1 | tap leftDown pid=0 state=1 x1
+  20.0  tap keyDown pid=0 state=1 x5 | tap keyDown pid=posted state=0 x10
+  21.0  tap keyDown pid=0 state=1 x5
+  22.0  monitor leftDown pid=0 state=1 x1 | tap keyDown pid=posted state=0 x10 | tap leftDown pid=0 state=1 x1
+  24.0  tap keyDown pid=0 state=1 x1
+  25.0  monitor leftDown pid=0 state=1 x1 | monitor scroll pid=posted state=0 x8 | tap keyDown pid=posted state=1 x10 | tap leftDown pid=0 state=1 x1 | tap scroll pid=posted state=0 x10
+  26.0  monitor leftDown pid=0 state=1 x1 | tap keyDown pid=0 state=1 x1 | tap keyDown pid=posted state=1 x10 | tap leftDown pid=0 state=1 x1
+  27.0  monitor leftDown pid=0 state=1 x1 | tap leftDown pid=0 state=1 x1
+  29.0  monitor leftDown pid=0 state=1 x1 | tap keyDown pid=0 state=1 x1 | tap keyDown pid=posted state=0 x10 | tap leftDown pid=0 state=1 x1
+  31.0  tap keyDown pid=posted state=0 x10
+  34.0  monitor leftDown pid=0 state=1 x1 | tap keyDown pid=posted state=1104933720 x10 | tap leftDown pid=0 state=1 x1
+  35.0  tap keyDown pid=posted state=1104933720 x10
+  36.0  tap keyDown pid=0 state=1 x2
+  37.0  monitor leftDown pid=0 state=1 x1 | tap leftDown pid=0 state=1 x1
+  38.0  tap keyDown pid=0 state=1 x1
+  39.0  tap keyDown pid=0 state=1 x4
+  40.0  tap keyDown pid=0 state=1 x5
+  41.0  tap keyDown pid=0 state=1 x4
+  42.0  tap keyDown pid=0 state=1 x5

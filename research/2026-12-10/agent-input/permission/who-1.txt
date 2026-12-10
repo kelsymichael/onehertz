@@ -1,0 +1,3 @@
+type1 hardware x22
+type22 posted by logioptionsplus_agent phase=0 momentum=0 x108
+end

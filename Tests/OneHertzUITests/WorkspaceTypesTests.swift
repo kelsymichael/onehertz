@@ -3,6 +3,23 @@ import Testing
 @testable import OneHertzCore
 @testable import OneHertzUI
 
+@MainActor
+@Suite struct SpeedLivesWithTheClipsTests {
+    @Test func theCapturePaneHoldsNoSpeedAndTheClipsHeaderDoes() {
+        let capture = CapturePane.labels(state: CaptureState(phase: .ready), update: nil, settings: MenuSettings(), preview: false).joined(separator: "\n")
+        #expect(!capture.contains("Speed") && !capture.contains("faster") && !capture.contains("1 hr"))
+        let header = ClipsPane.headerLabel(layout: .grid, speed: .x240, summary: nil)
+        #expect(header.contains("speed menu: 60×, 120×, [240×], 480× (Play at 240×)"))
+    }
+
+    @Test func theMenuPanelsHeaderCarriesTheSummaryAndItShortensLast() {
+        let header = ClipsPane.headerLabel(layout: .grid, speed: .x480, summary: "128 clips · 12.34 GB")
+        #expect(header.contains("128 clips · 12.34 GB"))
+        #expect(ClipsPane.shortened("128 clips · 12.34 GB") == "128 · 12.34 GB")
+        #expect(ClipsPane.shortened("1 clip · 1.05 GB") == "1 · 1.05 GB")
+    }
+}
+
 /// The workspace's pure helpers, with made-up recordings and strings.
 @MainActor
 @Suite struct WorkspaceTypesTests {
@@ -297,7 +314,7 @@ import Testing
         #expect(WorkspaceText.duration(0) == "0 sec" && WorkspaceText.duration(90) == "1 min 30 sec")
         #expect(WorkspaceText.duration(3600) == "1 hr" && WorkspaceText.duration(7500) == "2 hr 5 min")
         #expect(WorkspaceText.speedName(.x240) == "240×")
-        #expect(WorkspaceText.footer(speed: .x120, bytes: 3_040_000_000).hasPrefix("120× · "))
+        #expect(WorkspaceText.footer(bytes: 3_040_000_000) == Format.size(3_040_000_000))
     }
 
     @Test func theInspectorsFiguresFollowTheClip() {
@@ -361,47 +378,183 @@ import Testing
         #expect(WorkspaceSearch.haystack(clips[0]).contains("browser"))
     }
 
-    @Test func aClickOnAnAppSetsTheFilterAndASecondClickClearsIt() {
-        #expect(WorkspaceSearch.toggled("", app: "Browser") == "Browser")
-        #expect(WorkspaceSearch.toggled("draft", app: "Browser") == "Browser")
-        #expect(WorkspaceSearch.toggled("Browser", app: "Browser") == "")
-        // Typed by hand, in any case, with space around it: the same filter.
-        #expect(WorkspaceSearch.toggled("  browser ", app: "Browser") == "")
-        // Another app's row replaces the filter; more words than the name are not that filter.
-        #expect(WorkspaceSearch.toggled("Browser", app: "Notes") == "Notes")
-        #expect(WorkspaceSearch.toggled("Browser draft", app: "Browser") == "Browser")
-        #expect(WorkspaceSearch.isFilter("made-up editor", app: "Made-up  Editor"))
-        #expect(!WorkspaceSearch.isFilter("", app: "") && !WorkspaceSearch.isFilter("x", app: " "))
+    @Test func anAppChipMatchesTheExactNameAndNeverASubstring() {
+        let clips = [
+            Clip(recording: recording("a"), details: ClipDetails(context: "Code · main", apps: ["Code"])),
+            Clip(recording: recording("b"), details: ClipDetails(context: "Xcode · App", apps: ["Xcode"])),
+            Clip(recording: recording("c"), details: ClipDetails(context: "Figma · Menubar", apps: ["Figma", "Code"])),
+            Clip(recording: recording("d")),
+        ]
+        func names(_ filters: ClipFilters, query: String = "") -> [String] {
+            WorkspaceSearch.filter(clips, query: query, filters: filters).map(\.recording.name)
+        }
+        #expect(names(ClipFilters(apps: ["Code"])) == ["a", "c"])
+        #expect(names(ClipFilters(apps: ["code"])).isEmpty)
+        // The text field is a substring match: "Code" finds Xcode there, and still does.
+        #expect(names(ClipFilters(), query: "Code") == ["a", "b", "c"])
+        // Within apps, any; with the query's words, all.
+        #expect(names(ClipFilters(apps: ["Figma", "Xcode"])) == ["b", "c"])
+        #expect(names(ClipFilters(apps: ["Figma", "Xcode"]), query: "menubar") == ["c"])
+        #expect(names(ClipFilters()) == ["a", "b", "c", "d"])
     }
 
-    @Test func theFilteredAppIsOneTheOverviewLists() {
-        let apps = [SessionContext.App(name: "Notes", seconds: 900), SessionContext.App(name: "Browser", seconds: 300)]
-        #expect(WorkspaceSearch.filteredApp("browser", among: apps) == "Browser")
-        #expect(WorkspaceSearch.filteredApp("Notes", among: apps) == "Notes")
-        #expect(WorkspaceSearch.filteredApp("note", among: apps) == nil)
-        #expect(WorkspaceSearch.filteredApp("", among: apps) == nil)
-        #expect(WorkspaceSearch.filteredApp("Notes", among: nil) == nil)
+    @Test func stateChipsMeetEveryChosenStateAndAcrossKindsAllHold() {
+        let closed = ScreenRecorder.Summary(frames: 60, repeatedFrames: 0, droppedFrames: 0, seconds: 60, bytes: 1)
+        func made(_ name: String, summary: ScreenRecorder.Summary?, copies: Set<RecordingLibrary.Copy.Kind>) -> Recording {
+            Recording(
+                folder: SessionFolder(url: URL(fileURLWithPath: "/made-up/\(name)")), summary: summary, bytes: 1,
+                isInProgress: false, playable: copies, created: Date(timeIntervalSinceReferenceDate: 800_000_000))
+        }
+        var cut = closed
+        cut.interruption = "The disk was full."
+        let clips = [
+            Clip(recording: made("copy", summary: closed, copies: [.standard]), details: ClipDetails(apps: ["Figma"])),
+            Clip(recording: made("open", summary: nil, copies: []), details: ClipDetails(apps: ["Figma"])),
+            Clip(recording: made("short", summary: cut, copies: [.standard]), details: ClipDetails(apps: ["Notes"])),
+            Clip(recording: made("plain", summary: closed, copies: []), details: ClipDetails(apps: ["Notes"])),
+        ]
+        func names(_ filters: ClipFilters) -> [String] { WorkspaceSearch.filter(clips, query: "", filters: filters).map(\.recording.name) }
+        #expect(names(ClipFilters(states: [.hasCopy])) == ["copy", "short"])
+        #expect(names(ClipFilters(states: [.notClosed])) == ["open", "short"])
+        #expect(names(ClipFilters(states: [.hasCopy, .notClosed])) == ["short"])
+        #expect(names(ClipFilters(apps: ["Figma"], states: [.hasCopy])) == ["copy"])
+        #expect(names(ClipFilters(apps: ["Figma", "Notes"], states: [.notClosed])) == ["open", "short"])
     }
 
-    @Test func thePanelFiltersByAnAppAndMarksItsRow() {
+    @Test func chipTogglesAreOrderedAndRemovable() {
+        var filters = ClipFilters()
+        #expect(filters.isEmpty && filters.chips.isEmpty)
+        filters.toggle(.hasCopy)
+        filters.toggle(app: "Figma")
+        filters.toggle(app: "Claude")
+        #expect(filters.chips == [.app("Claude"), .app("Figma"), .state(.hasCopy)])
+        #expect(filters.chips.map(\.title) == ["Claude", "Figma", "Has copy"])
+        filters.toggle(app: "Figma")
+        filters.takeOff(.state(.hasCopy))
+        #expect(filters.chips == [.app("Claude")])
+        filters.takeOff(.app("Claude"))
+        #expect(filters.isEmpty)
+    }
+
+    @Test func aChipMakesTheSummaryCountOfTheFilteredList() {
+        let recordings = [recording("a"), recording("b")]
+        #expect(WorkspaceSearch.summary(visibleCount: 1, recordings: recordings, query: "", filters: ClipFilters(apps: ["x"]))?.hasPrefix("1 of 2 clips") == true)
+        #expect(WorkspaceSearch.summary(visibleCount: 1, recordings: recordings, query: "")?.hasPrefix("2 clips") == true)
+    }
+
+    @Test func thePanelFiltersByAnAppChipAndMarksItsRow() {
         let recordings = [recording("a"), recording("b"), recording("c")]
         let used = ["a": ["Notes", "Browser"], "b": ["Browser"], "c": ["Editor"]]
         let apps = [SessionContext.App(name: "Browser", seconds: 900), SessionContext.App(name: "Notes", seconds: 300)]
-        func panel(_ query: String) -> WorkspacePanel {
+        func panel(_ filters: ClipFilters, query: String = "") -> WorkspacePanel {
             WorkspacePanel(
                 capture: CaptureState(phase: .ready), recordings: recordings,
                 details: { ClipDetails(context: "\(used[$0.name]?.first ?? "") · A window", apps: used[$0.name] ?? []) },
-                update: nil, settings: MenuSettings(), initial: WorkspacePanel.Initial(query: query), apps: apps)
+                update: nil, settings: MenuSettings(), initial: WorkspacePanel.Initial(query: query, filters: filters), apps: apps)
         }
-        let filtered = panel("Browser")
+        let filtered = panel(ClipFilters(apps: ["Browser"]))
         #expect(Set(filtered.visible.map(\.recording.name)) == ["a", "b"])
-        #expect(filtered.filteredApp == "Browser")
-        #expect(filtered.labels.contains { $0.hasPrefix("    button: Browser [filtering] (help: Show every clip again)") })
+        #expect(filtered.filteredApp == ["Browser"])
+        #expect(filtered.labels.contains { $0.hasPrefix("    button: Browser [filtering] (help: Remove the Browser filter)") })
         #expect(filtered.labels.contains("    button: Notes (help: Show only the clips that used Notes)"))
-        let plain = panel("")
-        #expect(plain.visible.count == 3 && plain.filteredApp == nil)
-        #expect(!plain.labels.contains { $0.contains("[filtering]") })
+        #expect(filtered.labels.contains("chips: Browser ×"))
+        // The query narrows further; a second app widens within the kind.
+        #expect(panel(ClipFilters(apps: ["Browser"]), query: "notes").visible.map(\.recording.name) == ["a"])
+        #expect(Set(panel(ClipFilters(apps: ["Browser", "Editor"])).visible.map(\.recording.name)) == ["a", "b", "c"])
+        let two = panel(ClipFilters(apps: ["Browser", "Notes"], states: [.hasCopy]))
+        #expect(two.labels.contains("chips: Browser ×, Notes ×, Has copy ×") && two.labels.contains("  button: Clear All"))
+        #expect(two.visible.isEmpty)
+        let plain = panel(ClipFilters())
+        #expect(plain.visible.count == 3 && plain.filteredApp.isEmpty)
+        #expect(!plain.labels.contains { $0.contains("[filtering]") || $0.hasPrefix("chips:") })
+        // The Filter menu lists the overview's apps, ticked when on, day, length, the states and agent input.
+        #expect(filtered.labels.contains("menu: Filter (Apps: Browser [on], Notes; Day: Today, Yesterday, Last 7 days; Length: Under 1 min, 1–30 min, Over 30 min; Has copy, Not closed, Agent input)"))
         // No window title in the rows.
         #expect(!filtered.labels.filter { $0.hasPrefix("    button: ") }.contains { $0.contains("A window") })
+    }
+
+    // MARK: More chip kinds
+
+    private func made(
+        _ name: String, seconds: Double? = 600, live: Bool = false, created: Date? = Date(timeIntervalSinceReferenceDate: 800_000_000),
+        display: String? = nil, agentSeconds: Int? = nil
+    ) -> Clip {
+        let summary = seconds.map { ScreenRecorder.Summary(frames: Int($0), repeatedFrames: 0, droppedFrames: 0, seconds: $0, bytes: 1) }
+        let recording = Recording(
+            folder: SessionFolder(url: URL(fileURLWithPath: "/made-up/\(name)")), summary: summary, bytes: 1, isInProgress: live,
+            playable: [], created: created)
+        let hands = agentSeconds.map { Hands(spans: [Hands.Span(kind: .on, frames: 0..<10), Hands.Span(kind: .agent, frames: 10..<(10 + $0))]) }
+        return Clip(recording: recording, details: ClipDetails(displayName: display, hands: hands))
+    }
+
+    private func names(_ clips: [Clip], _ filters: ClipFilters, today: Date, calendar: Calendar = .current) -> [String] {
+        WorkspaceSearch.filter(clips, query: "", filters: filters, startOfToday: today, calendar: calendar).map(\.recording.name)
+    }
+
+    @Test func lengthChipsMatchOnTheRecordedSecondsAndNoneWithoutThem() {
+        let clips = [
+            made("s59", seconds: 59), made("s60", seconds: 60), made("s1800", seconds: 1800), made("s1801", seconds: 1801),
+            made("live", seconds: nil, live: true), made("open", seconds: nil),
+        ]
+        let today = Date()
+        #expect(names(clips, ClipFilters(lengths: [.underMinute]), today: today) == ["s59"])
+        #expect(names(clips, ClipFilters(lengths: [.medium]), today: today) == ["s60", "s1800"])
+        #expect(names(clips, ClipFilters(lengths: [.over]), today: today) == ["s1801"])
+        #expect(names(clips, ClipFilters(lengths: [.underMinute, .over]), today: today) == ["s59", "s1801"])
+        #expect(ClipFilters.Length.allCases.map(\.title) == ["Under 1 min", "1–30 min", "Over 30 min"])
+    }
+
+    @Test func dayChipsFollowTheCalendarAcrossMidnight() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+        func at(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
+            calendar.date(from: DateComponents(year: 2026, month: 3, day: day, hour: hour, minute: minute))!
+        }
+        let clips = [
+            made("now", created: at(10, 9)), made("lateLastNight", created: at(9, 23, 59)), made("earlyLastNight", created: at(9, 0, 0)),
+            made("sixAgo", created: at(4, 12)), made("sevenAgo", created: at(3, 23, 59)), made("none", created: nil),
+            made("tomorrow", created: at(11, 1)),
+        ]
+        let today = calendar.startOfDay(for: at(10, 9))
+        #expect(names(clips, ClipFilters(days: [.today]), today: today, calendar: calendar) == ["now"])
+        #expect(names(clips, ClipFilters(days: [.yesterday]), today: today, calendar: calendar) == ["lateLastNight", "earlyLastNight"])
+        #expect(names(clips, ClipFilters(days: [.lastWeek]), today: today, calendar: calendar) == ["now", "lateLastNight", "earlyLastNight", "sixAgo"])
+        // Past midnight the same clips move a day: the reference is the day in the key.
+        let next = calendar.startOfDay(for: at(11, 0, 1))
+        #expect(names(clips, ClipFilters(days: [.today]), today: next, calendar: calendar) == ["tomorrow"])
+        #expect(names(clips, ClipFilters(days: [.yesterday]), today: next, calendar: calendar) == ["now"])
+        #expect(names(clips, ClipFilters(days: [.today, .yesterday]), today: next, calendar: calendar) == ["now", "tomorrow"])
+    }
+
+    @Test func displayAndAgentChipsNeedTheirDetailsAndAcrossKindsAllHold() {
+        let clips = [
+            made("built", seconds: 30, display: "Built-in Display", agentSeconds: 5),
+            made("studio", seconds: 600, display: "Studio Display", agentSeconds: 0),
+            made("unnamed", seconds: 600, agentSeconds: 12),
+            made("nohands", seconds: 30, display: "Studio Display"),
+        ]
+        let today = Date()
+        #expect(names(clips, ClipFilters(displays: ["Built-in Display"]), today: today) == ["built"])
+        #expect(names(clips, ClipFilters(displays: ["Built-in Display", "Studio Display"]), today: today) == ["built", "studio", "nohands"])
+        #expect(names(clips, ClipFilters(agentInput: true), today: today) == ["built", "unnamed"])
+        #expect(names(clips, ClipFilters(lengths: [.underMinute], displays: ["Studio Display"]), today: today) == ["nohands"])
+        #expect(names(clips, ClipFilters(lengths: [.underMinute, .medium], displays: ["Studio Display", "Built-in Display"], agentInput: true), today: today) == ["built"])
+    }
+
+    @Test func newChipsAreOrderedToggleAndTakeOffLikeTheOthers() {
+        var filters = ClipFilters()
+        for chip: ClipFilters.Chip in [.agentInput, .state(.hasCopy), .display("Studio Display"), .length(.over), .day(.today), .app("Figma"), .length(.underMinute)] {
+            filters.toggle(chip)
+        }
+        #expect(filters.chips.map(\.title) == ["Figma", "Today", "Under 1 min", "Over 30 min", "Studio Display", "Has copy", "Agent input"])
+        filters.toggle(.length(.over))
+        #expect(!filters.lengths.contains(.over))
+        filters.chips.forEach { filters.takeOff($0) }
+        #expect(filters.isEmpty && filters.chips.isEmpty)
+    }
+
+    @Test func theMenuShowsDisplaysOnlyWhenThereAreTwo() {
+        #expect(!WorkspaceClipsPane.showsDisplays([]) && !WorkspaceClipsPane.showsDisplays(["Built-in Display"]))
+        #expect(WorkspaceClipsPane.showsDisplays(["Built-in Display", "Studio Display"]))
     }
 }

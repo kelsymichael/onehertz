@@ -69,6 +69,32 @@ import Testing
         #expect(clips.filter { $0.livePicture != nil }.map(\.recording.name) == ["now"])
     }
 
+    @Test func theInspectorOfTheRecordingInProgressDrawsTheLivePictureInItsLeaf() {
+        let reads = Reads()
+        let recordings = [recording("now", live: true), recording("before", live: false)]
+        for layout in [WorkspaceLayout(), WorkspaceLayout(showsSidebar: false)] {
+            let panel = panel(reads, recordings: recordings, layout: layout, initial: .init(selected: recordings[0].id))
+            _ = panel.body
+            _ = panel.labels
+            // The selected clip carries the reader, and nothing in the panel has called it.
+            let read = panel.selectedClip?.livePicture
+            #expect(read != nil)
+            #expect(reads.pictures == 0)
+            // The inspector hands it to the picture alone (`ClipPicture` calls it in its body).
+            let player = InspectorPlayer(
+                picture: nil, playback: .none, speed: .x60, isMaking: false, make: {}, copySeconds: nil
+            ).canMake(false).live(read)
+            _ = player.body
+            #expect(reads.pictures == 0)
+            _ = ClipPicture(image: nil, live: player.live).body
+            #expect(reads.pictures == 1)
+            reads.pictures = 0
+        }
+        // A closed recording has no reader, so the inspector plays or makes a copy as before.
+        let closed = panel(reads, recordings: recordings, initial: .init(selected: recordings[1].id))
+        #expect(closed.selectedClip?.livePicture == nil)
+    }
+
     @Test func theSidebarReadsTheLiveValues() {
         let reads = Reads()
         let sidebar = LiveWorkspaceSidebar(

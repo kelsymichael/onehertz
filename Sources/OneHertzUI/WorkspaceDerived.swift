@@ -18,6 +18,7 @@ package final class WorkspaceDerivedCache {
         var context: String?
         var displayName: String?
         var apps: [String]
+        var hands: Hands?
         var exportKind: RecordingLibrary.Copy.Kind?
         var exportFraction: Double?
 
@@ -26,6 +27,7 @@ package final class WorkspaceDerivedCache {
             context = details.context
             displayName = details.displayName
             apps = details.apps
+            hands = details.hands
             exportKind = export?.kind
             exportFraction = export?.fraction
         }
@@ -38,10 +40,13 @@ package final class WorkspaceDerivedCache {
         var sort: ClipSort
         var primary: RecordingLibrary.Copy.Kind
         var query: String
+        var filters: ClipFilters
         var unfolded: Set<Date>
         var day: Date
         var calendar: Calendar
         var drawsLivePicture: Bool
+        /// The made one-video files, which the rows at the head of a day come from.
+        var sessions: [SessionCopy] = []
     }
 
     struct Value {
@@ -50,6 +55,8 @@ package final class WorkspaceDerivedCache {
         var summary: String?
         var visibleIDs: [Recording.ID]
         var sectionIDs: [[Recording.ID]]
+        /// The sessions under each day heading (the day's start), after the filter.
+        var sessionRows: [Date: [SessionCopy]] = [:]
     }
 
     /// How many times the expensive step ran, and how many times `UsageStats` was built.
@@ -57,7 +64,7 @@ package final class WorkspaceDerivedCache {
     package private(set) var statsBuilds = 0
 
     /// The unfiltered sections and each clip's search text, made once per base key (the key
-    /// less query and unfolded days): a keystroke matches terms against ready strings.
+    /// less query, chips and unfolded days): a keystroke matches terms against ready strings.
     final class Base {
         let sections: [ClipSection]
         private var texts: [Recording.ID: String]?
@@ -82,6 +89,7 @@ package final class WorkspaceDerivedCache {
     func base(for key: Key, make: () -> Base) -> Base {
         var plain = key
         plain.query = ""
+        plain.filters = ClipFilters()
         plain.unfolded = []
         if let base, baseKey == plain { return base }
         bases += 1
@@ -107,14 +115,14 @@ package final class WorkspaceDerivedCache {
     static func key(
         recordings: [Recording], details: (Recording) -> ClipDetails,
         exporting: (Recording) -> (kind: RecordingLibrary.Copy.Kind, fraction: Double)?,
-        sort: ClipSort, primary: RecordingLibrary.Copy.Kind, query: String, unfolded: Set<Date>,
-        now: Date, calendar: Calendar, drawsLivePicture: Bool
+        sort: ClipSort, primary: RecordingLibrary.Copy.Kind, query: String, filters: ClipFilters = ClipFilters(),
+        unfolded: Set<Date>, now: Date, calendar: Calendar, drawsLivePicture: Bool, sessions: [SessionCopy] = []
     ) -> Key {
         Key(
             recordings: recordings,
             clips: recordings.map { ClipStamp(details: details($0), export: exporting($0)) },
-            sort: sort, primary: primary, query: query, unfolded: unfolded,
-            day: calendar.startOfDay(for: now), calendar: calendar, drawsLivePicture: drawsLivePicture)
+            sort: sort, primary: primary, query: query, filters: filters, unfolded: unfolded,
+            day: calendar.startOfDay(for: now), calendar: calendar, drawsLivePicture: drawsLivePicture, sessions: sessions)
     }
 
     /// The cached value for `key`, or `make()`'s, kept.

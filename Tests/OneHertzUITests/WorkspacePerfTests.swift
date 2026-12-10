@@ -125,6 +125,74 @@ import Testing
         #expect(WorkspacePanel.contextRequests(oldQuery: "notes", newQuery: "", oldRecordings: recordings, newRecordings: recordings).isEmpty)
     }
 
+    @Test func aChipToggleMakesOneFilterPassAndNoNewBase() {
+        let recordings = [recording("a"), recording("b"), recording("c")]
+        let cache = WorkspaceDerivedCache()
+        let panel = panel(recordings, cache: cache)
+        _ = panel.body
+        let none = WorkspaceSelection(nil)
+        #expect(cache.derives == 1 && cache.bases == 1)
+        _ = panel.derived(query: "", unfolded: [], selection: none, filters: ClipFilters(apps: ["Notes"]))
+        #expect(cache.derives == 2 && cache.bases == 1)
+        _ = panel.derived(query: "", unfolded: [], selection: none, filters: ClipFilters(apps: ["Notes"], states: [.hasCopy]))
+        _ = panel.derived(query: "dra", unfolded: [], selection: none, filters: ClipFilters(apps: ["Notes"], states: [.hasCopy]))
+        #expect(cache.derives == 4 && cache.bases == 1)
+        // The same chips again are the same key: no pass.
+        _ = panel.derived(query: "dra", unfolded: [], selection: none, filters: ClipFilters(apps: ["Notes"], states: [.hasCopy]))
+        #expect(cache.derives == 4)
+    }
+
+    @Test func lengthAndDayChipsStartNoRoundOfAsksAndTheOthersDo() {
+        let recordings = [recording("a"), recording("b"), recording("c")]
+        let late = recording("d")
+        typealias Panel = WorkspacePanel
+        func asked(_ old: ClipFilters, _ new: ClipFilters, more: [Recording] = []) -> Int {
+            Panel.contextRequests(oldQuery: "", newQuery: "", oldFilters: old, newFilters: new, oldRecordings: recordings, newRecordings: recordings + more).count
+        }
+        #expect(asked(ClipFilters(), ClipFilters(lengths: [.over])) == 0)
+        #expect(asked(ClipFilters(), ClipFilters(days: [.today], lengths: [.medium])) == 0)
+        #expect(asked(ClipFilters(lengths: [.over]), ClipFilters(days: [.today], lengths: [.over])) == 0)
+        // A new recording while only such chips are on asks nobody.
+        #expect(asked(ClipFilters(days: [.today]), ClipFilters(days: [.today]), more: [late]) == 0)
+        // The first chip that reads context starts the one round, even beside a length chip.
+        #expect(asked(ClipFilters(), ClipFilters(displays: ["Studio Display"])) == 3)
+        #expect(asked(ClipFilters(), ClipFilters(agentInput: true)) == 3)
+        #expect(asked(ClipFilters(lengths: [.over]), ClipFilters(lengths: [.over], agentInput: true)) == 3)
+        #expect(asked(ClipFilters(agentInput: true), ClipFilters(lengths: [.over], displays: ["x"], agentInput: true)) == 0)
+        // A word still asks for everything.
+        #expect(Panel.contextRequests(oldQuery: "", newQuery: "x", oldFilters: ClipFilters(lengths: [.over]), newFilters: ClipFilters(lengths: [.over]), oldRecordings: recordings, newRecordings: recordings).count == 3)
+    }
+
+    @Test func aDayOrLengthChipToggleMakesOneFilterPassAndNoNewBase() {
+        let recordings = [recording("a"), recording("b"), recording("c")]
+        let cache = WorkspaceDerivedCache()
+        let panel = panel(recordings, cache: cache)
+        _ = panel.body
+        let none = WorkspaceSelection(nil)
+        _ = panel.derived(query: "", unfolded: [], selection: none, filters: ClipFilters(lengths: [.medium]))
+        _ = panel.derived(query: "", unfolded: [], selection: none, filters: ClipFilters(days: [.today], lengths: [.medium], displays: ["X"], agentInput: true))
+        #expect(cache.derives == 3 && cache.bases == 1)
+    }
+
+    @Test func chipsAskForEveryContextOnceAndLaterOnlyForNewRecordings() {
+        let recordings = [recording("a"), recording("b"), recording("c")]
+        let late = recording("d")
+        let figma = ClipFilters(apps: ["Figma"])
+        let both = ClipFilters(apps: ["Figma", "Code"], states: [.hasCopy])
+        typealias Panel = WorkspacePanel
+        // The first chip starts it: every recording is asked for, once.
+        #expect(Panel.contextRequests(oldQuery: "", newQuery: "", oldFilters: ClipFilters(), newFilters: figma, oldRecordings: recordings, newRecordings: recordings).count == 3)
+        // More chips, or words beside them, ask nobody.
+        #expect(Panel.contextRequests(oldQuery: "", newQuery: "", oldFilters: figma, newFilters: both, oldRecordings: recordings, newRecordings: recordings).isEmpty)
+        #expect(Panel.contextRequests(oldQuery: "", newQuery: "x", oldFilters: figma, newFilters: figma, oldRecordings: recordings, newRecordings: recordings).isEmpty)
+        // A chip beside a search already running asks nobody; a new recording is asked alone.
+        #expect(Panel.contextRequests(oldQuery: "x", newQuery: "x", oldFilters: ClipFilters(), newFilters: figma, oldRecordings: recordings, newRecordings: recordings).isEmpty)
+        #expect(Panel.contextRequests(oldQuery: "", newQuery: "", oldFilters: both, newFilters: both, oldRecordings: recordings, newRecordings: recordings + [late]).map(\.name) == ["d"])
+        // Taking the last chip off asks nobody, and the query ending beside a chip asks nobody.
+        #expect(Panel.contextRequests(oldQuery: "", newQuery: "", oldFilters: figma, newFilters: ClipFilters(), oldRecordings: recordings, newRecordings: recordings).isEmpty)
+        #expect(Panel.contextRequests(oldQuery: "x", newQuery: "", oldFilters: figma, newFilters: figma, oldRecordings: recordings, newRecordings: recordings).isEmpty)
+    }
+
     @Test func unfoldingADayRunsOnePass() {
         let cache = WorkspaceDerivedCache()
         let panel = panel([recording("a")], cache: cache)

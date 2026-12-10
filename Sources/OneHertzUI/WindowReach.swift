@@ -7,6 +7,9 @@ import SwiftUI
 final class WindowReach {
     fileprivate weak var view: NSView?
 
+    /// Whether the person is dragging the window's edge right now.
+    var isResizing: Bool { view?.window?.inLiveResize ?? false }
+
     /// Makes the window's content at least this wide, as a Finder window does when its
     /// sidebar is opened: the left edge stays, unless the screen ends first; never past the
     /// screen's width. A window already that wide, or full screen, is left alone.

@@ -14,12 +14,11 @@ struct OverviewDetails: View, Equatable {
     let apps: [SessionContext.App]?
     let calendar: Calendar
     let style: Style
-    /// The app the clips are filtered by, when the filter is exactly one listed app's name:
-    /// its row is marked. A value, so it is compared.
-    var filteredApp: String? = nil
-    /// Sets the clips' filter: with it the app rows are buttons. Not compared (only whether
-    /// there is one), so it must not depend on anything but where it writes: a row works
-    /// out the new filter itself, from `filteredApp`.
+    /// The apps that have a filter chip: their rows are marked. A value, so it is compared.
+    var filteredApp: Set<String> = []
+    /// Toggles an app's chip: with it the app rows are buttons. Not compared (only whether
+    /// there is one), so it must not depend on anything but where it writes: a row only
+    /// names its app, and `filteredApp` says whether the chip is on.
     var setFilter: ((String) -> Void)? = nil
 
     /// Equal values draw the same, which lets `.equatable()` skip the redraw a recording
@@ -185,7 +184,7 @@ struct OverviewDetails: View, Equatable {
     /// What a person reads in the sidebar's overview, in order. App names only.
     /// With `filters`, the app rows are buttons, and the one the clips are filtered by is marked.
     static func sidebarLabels(
-        stats: UsageStats, apps: [SessionContext.App]?, calendar: Calendar, filters: Bool = false, filteredApp: String? = nil
+        stats: UsageStats, apps: [SessionContext.App]?, calendar: Calendar, filters: Bool = false, filteredApp: Set<String> = []
     ) -> [String] {
         var lines = ["overview: \(daysLogged(stats))"]
         lines.append("  " + OverviewStrip.figures(stats).map { "\($0.title) \($0.value)" }.joined(separator: "; "))
@@ -197,7 +196,7 @@ struct OverviewDetails: View, Equatable {
             lines.append("  \(appsTitle): " + (apps.isEmpty ? OverviewStrip.noApps : apps.prefix(OverviewStrip.appCount).map { "\($0.name) \(UsageStats.duration(Double($0.seconds)))" }.joined(separator: ", ")))
             if filters {
                 lines += apps.prefix(OverviewStrip.appCount).map { app in
-                    let isFiltered = app.name == filteredApp
+                    let isFiltered = filteredApp.contains(app.name)
                     return "    button: \(app.name)\(isFiltered ? " [filtering]" : "") (help: \(OverviewApps.help(app.name, isFiltered: isFiltered)))"
                 }
             }
@@ -215,12 +214,12 @@ struct OverviewApps: View {
 
     let apps: [SessionContext.App]?
     let style: Style
-    var filteredApp: String? = nil
+    var filteredApp: Set<String> = []
     var setFilter: ((String) -> Void)? = nil
 
     /// What a click on an app's row does.
     static func help(_ name: String, isFiltered: Bool) -> String {
-        isFiltered ? "Show every clip again" : "Show only the clips that used \(name)"
+        isFiltered ? "Remove the \(name) filter" : "Show only the clips that used \(name)"
     }
 
     var body: some View {
@@ -235,9 +234,9 @@ struct OverviewApps: View {
                         case .panel: panelRow(app, most: most)
                         case .sidebar:
                             if let setFilter {
-                                let isFiltered = app.name == filteredApp
+                                let isFiltered = filteredApp.contains(app.name)
                                 Button {
-                                    setFilter(isFiltered ? "" : app.name)
+                                    setFilter(app.name)
                                 } label: {
                                     sidebarRow(app, most: most, isFiltered: isFiltered).contentShape(Rectangle())
                                 }

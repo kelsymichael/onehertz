@@ -16,12 +16,18 @@ package struct ClipDetails {
     /// The apps the recording used (`SessionContext.usedApps`): names only, never a window
     /// title. Empty until read. A search and the overview's app rows match them.
     package var apps: [String]
+    /// How much of the recording had hands on, hands off and away (`Hands`): an estimate
+    /// from the log. Nil until read, and for a recording whose log has no measure of change.
+    package var hands: Hands?
 
-    package init(picture: CGImage? = nil, context: String? = nil, displayName: String? = nil, apps: [String] = []) {
+    package init(
+        picture: CGImage? = nil, context: String? = nil, displayName: String? = nil, apps: [String] = [], hands: Hands? = nil
+    ) {
         self.picture = picture
         self.context = context
         self.displayName = displayName
         self.apps = apps
+        self.hands = hands
     }
 }
 
@@ -621,60 +627,37 @@ package enum SessionText {
     package static let busyHelp = "Another video is being made"
 }
 
-/// "Export as One Video" at the end of a day's heading: one video of the clips under it.
-/// While it is being made the button reads how far it has got.
-struct SessionButton: View {
-    let recordings: [Recording]
-    let speed: ShareExporter.Speed
-    /// The session being made, of these recordings or others.
-    let session: SessionExport?
-    let make: @MainActor ([Recording]) -> Void
-
-    private var isMine: Bool { session.map { $0.recordings == Set(recordings.map(\.id)) } ?? false }
-
-    var body: some View {
-        if isMine, let session {
-            Text(SessionText.progress(session.fraction))
-                .font(.paneFont(11).monospacedDigit())
-                .foregroundStyle(.secondary)
-        } else {
-            Button { make(recordings) } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "film.stack").font(.paneFont(11))
-                    Text(SessionText.title).font(.paneFont(11, .medium))
-                }
-                .foregroundStyle(.secondary)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(session != nil)
-            .help(session == nil ? SessionText.help(count: recordings.count, speed: speed) : SessionText.busyHelp)
-        }
-    }
-}
-
-/// The slim row under a day's clips that stands for its short clips, and puts them back
-/// when they are out.
+/// The disclosure row under a day's heading that stands for its short clips: a chevron
+/// right and "Show 3 clips under a minute" while they are folded, a chevron down and "Hide
+/// …" once they are out. It stays in place, so it folds them away again.
 struct FoldRow: View {
     let section: ClipSection
     let isUnfolded: Bool
     let toggle: () -> Void
+    @State private var pointerIsOver = false
 
     var body: some View {
+        let label = section.foldLabel(unfolded: isUnfolded)
         Button(action: toggle) {
-            HStack(spacing: 5) {
-                Image(systemName: isUnfolded ? "chevron.up" : "square.stack")
-                Text(isUnfolded ? "Hide \(section.foldTitle)" : section.foldTitle)
+            HStack(spacing: 7) {
+                Image(systemName: isUnfolded ? "chevron.down" : "chevron.right")
+                    .font(.paneFont(10, .bold))
+                    .frame(width: 12)
+                Text(label)
+                    .font(.paneFont(12, .medium))
                     .lineLimit(1)
+                Spacer(minLength: 0)
             }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity)
-            .frame(height: 28)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.well.opacity(0.6)))
+            .foregroundStyle(pointerIsOver ? Color.primary : Color.secondary)
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(pointerIsOver ? Palette.hover : Palette.well))
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
+        .onHover { pointerIsOver = $0 }
         .help(isUnfolded ? ClipSection.hideHelp : ClipSection.showHelp)
+        .accessibilityLabel(label)
+        .accessibilityValue(isUnfolded ? "Expanded" : "Collapsed")
     }
 }

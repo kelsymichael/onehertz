@@ -16,7 +16,7 @@ extension Palette {
 }
 
 /// The right column for the selected clip: the inline player, "Source Frames" and
-/// "Estimated Output", the 2x2 speed tiles, Export, and the file options. With no clip it
+/// "Estimated Output", the activity section (`HandsSection`), the 2x2 speed tiles, Export, and the file options. With no clip it
 /// says to select one.
 struct ClipInspector: View {
     /// Nil when nothing is selected.
@@ -82,6 +82,9 @@ struct ClipInspector: View {
         lines += [
             "\(sourceFramesCaption): \(WorkspaceText.sourceFrames(for: clip))",
             "\(estimatedOutputCaption): \(WorkspaceText.estimatedOutput(for: clip, speed: speed))",
+        ]
+        if !live { lines += HandsText.labels(clip.details.hands) }
+        lines += [
             "\(exportHeading.uppercased()) / \(exportFormat)",
             "speed tiles: " + ShareExporter.Speed.allCases.map { tile in
                 let tileKind = RecordingLibrary.Copy.Kind.share(speed: tile, height: RecordingLibrary.Copy.Kind.standardHeight)
@@ -131,8 +134,12 @@ struct ClipInspector: View {
                         make: { actions.make(clip.recording, kind) }, copySeconds: copySeconds
                     )
                     .canMake(!isLive)
+                    .live(clip.livePicture)
                     .padding(.top, 16)
                     infoTiles.padding(.top, 16)
+                    if let hands = clip.details.hands, !isLive {
+                        divided { HandsSection(hands: hands) }.padding(.top, 16)
+                    }
                     divided { exportSection }.padding(.top, 16)
                     divided { fileOptions }.padding(.top, 16)
                 }

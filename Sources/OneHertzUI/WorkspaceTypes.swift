@@ -164,9 +164,15 @@ package struct SeveralClips {
     }
 
     /// The button's words: the title, or how far the video of these clips has got.
-    package func buttonTitle(session: SessionExport?) -> String {
+    package func buttonTitle(session: SessionExport?, existing: SessionCopy? = nil) -> String {
+        if existing != nil { return SessionText.openTitle }
         if let session, isMaking(session) { return SessionText.progress(session.fraction) }
         return SessionText.title
+    }
+
+    /// The video already made of exactly these clips, in this order, at `speed`.
+    package func existing(speed: ShareExporter.Speed, in sessions: [SessionCopy]) -> SessionCopy? {
+        SessionMatch.existing(for: recordings, speed: speed, in: sessions)
     }
 
     package func isMaking(_ session: SessionExport?) -> Bool {
@@ -175,9 +181,13 @@ package struct SeveralClips {
     }
 
     /// Off with too few usable clips and while any one video is being made.
-    package func isDisabled(session: SessionExport?) -> Bool { !canExport || session != nil }
+    /// A made video opens whatever else is being made.
+    package func isDisabled(session: SessionExport?, existing: SessionCopy? = nil) -> Bool {
+        existing != nil ? false : !canExport || session != nil
+    }
 
-    package func help(speed: ShareExporter.Speed, session: SessionExport?) -> String {
+    package func help(speed: ShareExporter.Speed, session: SessionExport?, existing: SessionCopy? = nil) -> String {
+        if let existing { return SessionText.openHelp(count: recordings.count, speed: existing.speed) }
         if !canExport { return Self.tooFewNote }
         if session != nil { return isMaking(session) ? SessionText.progress(session?.fraction ?? 0) : SessionText.busyHelp }
         return SessionText.help(count: recordings.count, speed: speed)
@@ -192,6 +202,194 @@ package struct SeveralClips {
     /// Why a clip is left out.
     package static func leftOutReason(_ clip: Clip) -> String {
         clip.recording.isInProgress ? "Recording now" : "Nothing to read"
+    }
+}
+
+/// The typed filters beside the search field: chips for apps, day, length, display, states
+/// and agent input. A clip passes when it matches any chip of each kind that has one (an app
+/// by exact name, never a substring) and meets every chosen state; with the query's words, all of them. Session state, never kept.
+package struct ClipFilters: Equatable, Hashable, Sendable {
+    /// A property of a clip a chip asks for. Each is a kind of its own, so two together
+    /// both have to hold.
+    package enum State: String, CaseIterable, Hashable, Sendable {
+        case hasCopy, notClosed
+
+        package var title: String {
+            switch self {
+            case .hasCopy: "Has copy"
+            case .notClosed: "Not closed"
+            }
+        }
+
+        package func matches(_ clip: Clip) -> Bool {
+            switch self {
+            case .hasCopy: !clip.made.isEmpty
+            case .notClosed: clip.tags.contains { $0.kind == .warning }
+            }
+        }
+    }
+
+    /// When a recording started, against the calendar's start of today (never the moment).
+    package enum Day: String, CaseIterable, Hashable, Sendable {
+        case today, yesterday, lastWeek
+
+        package var title: String {
+            switch self {
+            case .today: "Today"
+            case .yesterday: "Yesterday"
+            case .lastWeek: "Last 7 days"
+            }
+        }
+
+        /// Today and the six days before it; yesterday is the one day before today.
+        package func matches(_ created: Date?, startOfToday: Date, calendar: Calendar) -> Bool {
+            guard let created else { return false }
+            let started = calendar.startOfDay(for: created)
+            guard let ago = calendar.dateComponents([.day], from: started, to: startOfToday).day, ago >= 0 else { return false }
+            switch self {
+            case .today: return ago == 0
+            case .yesterday: return ago == 1
+            case .lastWeek: return ago <= 6
+            }
+        }
+    }
+
+    /// How long the recording ran. A recording in progress, or with no length, has none.
+    package enum Length: String, CaseIterable, Hashable, Sendable {
+        case underMinute, medium, over
+
+        package var title: String {
+            switch self {
+            case .underMinute: "Under 1 min"
+            case .medium: "1–30 min"
+            case .over: "Over 30 min"
+            }
+        }
+
+        package func matches(_ recording: Recording) -> Bool {
+            guard !recording.isInProgress, let seconds = recording.summary?.seconds else { return false }
+            switch self {
+            case .underMinute: return seconds < 60
+            case .medium: return seconds >= 60 && seconds <= 1800
+            case .over: return seconds > 1800
+            }
+        }
+    }
+
+    /// One chip as drawn: its words, and what taking it off does.
+    package enum Chip: Equatable, Hashable, Sendable {
+        case app(String)
+        case day(Day)
+        case length(Length)
+        case display(String)
+        case state(State)
+        case agentInput
+
+        package static let agentTitle = "Agent input"
+
+        package var title: String {
+            switch self {
+            case .app(let name): name
+            case .day(let day): day.title
+            case .length(let length): length.title
+            case .display(let name): name
+            case .state(let state): state.title
+            case .agentInput: Self.agentTitle
+            }
+        }
+    }
+
+    package var apps: Set<String>
+    package var states: Set<State>
+    package var days: Set<Day>
+    package var lengths: Set<Length>
+    package var displays: Set<String>
+    package var agentInput: Bool
+
+    package init(
+        apps: Set<String> = [], states: Set<State> = [], days: Set<Day> = [], lengths: Set<Length> = [],
+        displays: Set<String> = [], agentInput: Bool = false
+    ) {
+        self.apps = apps
+        self.states = states
+        self.days = days
+        self.lengths = lengths
+        self.displays = displays
+        self.agentInput = agentInput
+    }
+
+    package var isEmpty: Bool {
+        apps.isEmpty && states.isEmpty && days.isEmpty && lengths.isEmpty && displays.isEmpty && !agentInput
+    }
+
+    /// Whether a chip needs a clip's context (apps, display, hands) read: length and day
+    /// come from the recording itself. The states keep the one round of asks.
+    package var needsContext: Bool {
+        !apps.isEmpty || !states.isEmpty || !displays.isEmpty || agentInput
+    }
+
+    /// The chips in the order drawn: apps, day, length, display (each by name or in menu
+    /// order), then the states, then agent input.
+    package var chips: [Chip] {
+        func byName(_ names: Set<String>) -> [String] { names.sorted { $0.localizedStandardCompare($1) == .orderedAscending } }
+        return byName(apps).map(Chip.app)
+            + Day.allCases.filter(days.contains).map(Chip.day)
+            + Length.allCases.filter(lengths.contains).map(Chip.length)
+            + byName(displays).map(Chip.display)
+            + State.allCases.filter(states.contains).map(Chip.state)
+            + (agentInput ? [Chip.agentInput] : [])
+    }
+
+    /// `startOfToday` and `calendar` are the day chips' reference; the derive key carries both.
+    package func matches(_ clip: Clip, startOfToday: Date? = nil, calendar: Calendar = .current) -> Bool {
+        if !apps.isEmpty, apps.isDisjoint(with: clip.details.apps) { return false }
+        if !days.isEmpty {
+            let today = startOfToday ?? calendar.startOfDay(for: Date())
+            guard days.contains(where: { $0.matches(clip.recording.created, startOfToday: today, calendar: calendar) }) else { return false }
+        }
+        if !lengths.isEmpty, !lengths.contains(where: { $0.matches(clip.recording) }) { return false }
+        if !displays.isEmpty {
+            guard let name = clip.details.displayName, displays.contains(name) else { return false }
+        }
+        if agentInput {
+            guard let hands = clip.details.hands, hands.seconds(.agent) > 0 else { return false }
+        }
+        return states.allSatisfy { $0.matches(clip) }
+    }
+
+    package mutating func toggle(app name: String) {
+        if apps.contains(name) { apps.subtract([name]) } else { apps.insert(name) }
+    }
+
+    package mutating func toggle(_ state: State) {
+        if states.contains(state) { states.subtract([state]) } else { states.insert(state) }
+    }
+
+    /// Puts a chip on, or takes it off if it is on.
+    package mutating func toggle(_ chip: Chip) {
+        if chips.contains(chip) { takeOff(chip) } else { putOn(chip) }
+    }
+
+    private mutating func putOn(_ chip: Chip) {
+        switch chip {
+        case .app(let name): apps.insert(name)
+        case .day(let day): days.insert(day)
+        case .length(let length): lengths.insert(length)
+        case .display(let name): displays.insert(name)
+        case .state(let state): states.insert(state)
+        case .agentInput: agentInput = true
+        }
+    }
+
+    package mutating func takeOff(_ chip: Chip) {
+        switch chip {
+        case .app(let name): apps.subtract([name])
+        case .day(let day): days.subtract([day])
+        case .length(let length): lengths.subtract([length])
+        case .display(let name): displays.subtract([name])
+        case .state(let state): states.subtract([state])
+        case .agentInput: agentInput = false
+        }
     }
 }
 
@@ -217,44 +415,46 @@ package enum WorkspaceSearch {
         .joined(separator: " ").lowercased()
     }
 
-    /// Whether the query is this app's name and nothing else, in any case: the filter a
-    /// click on the app's row sets.
-    package static func isFilter(_ query: String, app name: String) -> Bool {
-        let words = terms(name)
-        return !words.isEmpty && terms(query) == words
+    /// Whether anything narrows the list: a word in the query or a chip.
+    package static func isActive(_ query: String, filters: ClipFilters) -> Bool {
+        isActive(query) || !filters.isEmpty
     }
 
-    /// The listed app the query filters by, if it is exactly one's name.
-    package static func filteredApp(_ query: String, among apps: [SessionContext.App]?) -> String? {
-        guard isActive(query) else { return nil }
-        return apps?.first { isFilter(query, app: $0.name) }?.name
+    /// Whether the list now depends on clips' context: a word, or a chip that reads it.
+    /// Length and day chips alone do not.
+    package static func needsContext(_ query: String, filters: ClipFilters) -> Bool {
+        isActive(query) || filters.needsContext
     }
 
-    /// The query after a click on an app's row: the app's name, or nothing when the query
-    /// was already that name.
-    package static func toggled(_ query: String, app name: String) -> String {
-        isFilter(query, app: name) ? "" : name
-    }
-
-    /// The clips that contain every word of `query`, in any case. A blank query keeps all.
-    /// `haystack` answers a clip's text; a caller that keeps them ready passes its own.
-    package static func filter(_ clips: [Clip], query: String, haystack: (Clip) -> String = { WorkspaceSearch.haystack($0) }) -> [Clip] {
+    /// The clips that contain every word of `query`, in any case, and pass every chip of
+    /// `filters`. A blank query and no chips keep all. `haystack` answers a clip's text; a
+    /// caller that keeps them ready passes its own.
+    package static func filter(
+        _ clips: [Clip], query: String, filters: ClipFilters = ClipFilters(),
+        startOfToday: Date? = nil, calendar: Calendar = .current,
+        haystack: (Clip) -> String = { WorkspaceSearch.haystack($0) }
+    ) -> [Clip] {
         let terms = terms(query)
-        guard !terms.isEmpty else { return clips }
+        guard !terms.isEmpty || !filters.isEmpty else { return clips }
         return clips.filter { clip in
+            guard filters.matches(clip, startOfToday: startOfToday, calendar: calendar) else { return false }
+            guard !terms.isEmpty else { return true }
             let text = haystack(clip)
             return terms.allSatisfy { text.contains($0) }
         }
     }
 
     /// The sections with only the clips that match, the empty ones gone. While searching,
-    /// brief clips are not folded away: a match is always shown. A blank query changes nothing.
+    /// brief clips are not folded away: a match is always shown. A blank query and no chips
+    /// change nothing.
     package static func filter(
-        _ sections: [ClipSection], query: String, haystack: (Clip) -> String = { WorkspaceSearch.haystack($0) }
+        _ sections: [ClipSection], query: String, filters: ClipFilters = ClipFilters(),
+        startOfToday: Date? = nil, calendar: Calendar = .current,
+        haystack: (Clip) -> String = { WorkspaceSearch.haystack($0) }
     ) -> [ClipSection] {
-        guard isActive(query) else { return sections }
+        guard isActive(query, filters: filters) else { return sections }
         return sections.compactMap { section in
-            let clips = filter(section.clips, query: query, haystack: haystack)
+            let clips = filter(section.clips, query: query, filters: filters, startOfToday: startOfToday, calendar: calendar, haystack: haystack)
             guard !clips.isEmpty else { return nil }
             return ClipSection(
                 id: section.id, day: section.day, title: section.title,
@@ -272,10 +472,12 @@ package enum WorkspaceSearch {
 
     /// "9 clips · 1.05 GB", or "2 of 9 clips · 1.05 GB" while a search leaves some out. Nil
     /// for an empty library.
-    package static func summary(visibleCount: Int, recordings: [Recording], query: String) -> String? {
+    package static func summary(
+        visibleCount: Int, recordings: [Recording], query: String, filters: ClipFilters = ClipFilters()
+    ) -> String? {
         guard !recordings.isEmpty else { return nil }
         let size = Format.size(recordings.reduce(0) { $0 + $1.bytes })
-        if isActive(query), visibleCount != recordings.count {
+        if isActive(query, filters: filters), visibleCount != recordings.count {
             return "\(visibleCount) of \(recordings.count) clips · \(size)"
         }
         let count = recordings.count == 1 ? "1 clip" : "\(recordings.count) clips"
@@ -348,7 +550,7 @@ package enum WorkspaceMetrics {
     package static let sidebarWidth: CGFloat = 258
     package static let inspectorWidth: CGFloat = 300
     package static let centreMinimumWidth: CGFloat = 440
-    package static let selectionBarHeight: CGFloat = 52
+    package static let selectionBarHeight: CGFloat = 60
     package static let stripHeight: CGFloat = 47
     package static let toolbarHeight: CGFloat = 44
     /// The clip grid: a card is at least this wide, with this much between cards.
@@ -423,9 +625,9 @@ package enum WorkspaceText {
         "\(speed.rawValue)×"
     }
 
-    /// The sidebar's footer: "120× · 3.04 GB", the share speed and the masters' total size.
-    package static func footer(speed: ShareExporter.Speed, bytes: Int) -> String {
-        "\(speedName(speed)) · \(Format.size(bytes))"
+    /// The sidebar's footer: "3.04 GB", the masters' total size.
+    package static func footer(bytes: Int) -> String {
+        Format.size(bytes)
     }
 
     /// "Today at 9:58 AM · Built-in Display", under the inspector's title.

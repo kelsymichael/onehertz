@@ -88,6 +88,8 @@ package struct CaptureState: Equatable {
             : "Stop capturing for a while and keep this clip open. Nothing is recorded while paused."
     }
     package var recordTitle: String { isRecording ? "Stop Capture" : "Record" }
+    /// What the stop button says where "Stop Capture" does not fit beside Pause or Resume.
+    package static let shortStopTitle = "Stop"
     package var recordHelp: String { isRecording ? "Stop recording (⌘R)" : "Start recording (⌘R)" }
     package var choosesDisplay: Bool { !isRecording && canToggle && displays.count > 1 && display != nil }
     package static let rate = "1 frame / sec"
@@ -111,17 +113,10 @@ package struct CaptureState: Equatable {
         if droppedFrames > 0 { parts.append("\(droppedFrames) dropped") }
         return parts.joined(separator: " · ")
     }
-
-    /// How long the copy of what has been recorded so far plays at `speed`: "12 s video".
-    package func video(at speed: ShareExporter.Speed) -> String {
-        let seconds = RecordingLibrary.Copy.Kind.share(speed: speed, height: RecordingLibrary.Copy.Kind.standardHeight)
-            .seconds(masterFrames: max(frames, Int(elapsed)))
-        return "\(RecordingLibrary.lengthLabel(seconds: seconds)) video"
-    }
 }
 
-/// The left pane: the app's name and the gear, the preview, Record, the display, the rate
-/// and the speed, and how much faster the copies play.
+/// The left pane: the app's name and the gear, the preview, Record, the display and the
+/// rate. Only capture facts: the speed of the copies is with the clips.
 /// The capture pane, reading the live values itself when it is given them: this view, not
 /// the panel around it, is what the model's once-a-second writes redraw.
 struct LiveCapturePane: View {
@@ -157,13 +152,17 @@ struct CapturePane: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
-            PreviewCard(state: state, image: preview, speed: settings.playSpeed)
+            PreviewCard(state: state, image: preview)
             HStack(spacing: 8) {
+                // Beside Pause or Resume in this narrow pane "Stop Capture" has no room left
+                // for its margins, so the button may say "Stop".
                 Button(state.recordTitle) { actions.toggleRecording() }
-                    .buttonStyle(RecordButtonStyle(isRecording: state.isRecording))
+                    .buttonStyle(RecordButtonStyle(
+                        isRecording: state.isRecording, shortTitle: state.offersPause ? CaptureState.shortStopTitle : nil))
                     .disabled(!state.canToggle)
                     .keyboardShortcut("r", modifiers: .command)
                     .help(state.recordHelp)
+                    .accessibilityLabel(state.recordTitle)
                 if state.offersPause { PauseButton(state: state, height: 36, action: actions.togglePause) }
             }
             DisplayButton(state: state, choose: actions.chooseDisplay)
@@ -172,20 +171,6 @@ struct CapturePane: View {
                     Text("1 second")
                         .help(CaptureState.rateHelp)
                 }
-                row(MenuSettings.speedTitle) {
-                    Text("1 hr → \(MenuSettings.hourPlays(at: settings.playSpeed))")
-                        .monospacedDigit()
-                }
-                Picker(MenuSettings.speedTitle, selection: Binding(
-                    get: { settings.playSpeed }, set: { actions.setPlaySpeed($0) })
-                ) {
-                    ForEach(ShareExporter.Speed.allCases, id: \.self) { Text("\($0.rawValue)×").tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .controlSize(.small)
-                .frame(maxWidth: .infinity)
-                .help("How fast the play button's copy plays: an hour plays in \(MenuSettings.hourPlays(at: settings.playSpeed))")
             }
             .font(.callout)
             Spacer(minLength: 0)
@@ -261,10 +246,6 @@ struct CapturePane: View {
         VStack(spacing: 8) {
             Divider()
             HStack {
-                Text("\(settings.playSpeed.rawValue)× faster")
-                    .font(.callout.monospaced())
-                    .foregroundStyle(.secondary)
-                    .help("An hour plays in \(MenuSettings.hourPlays(at: settings.playSpeed))")
                 Spacer()
                 Button("Quit") { actions.quit() }
                     .buttonStyle(.plain)
@@ -285,7 +266,7 @@ struct CapturePane: View {
 
     static func labels(state: CaptureState, update: UpdateState?, settings: MenuSettings, preview: Bool, opensWindow: Bool = false) -> [String] {
         var lines = ["header: OneHertz \(state.status); \(opensWindow ? "button: Open Window (help: \(windowHelp)); " : "")button: Preferences (⌘,)"]
-        lines += PreviewCard.labels(state: state, speed: settings.playSpeed, hasImage: preview)
+        lines += PreviewCard.labels(state: state, hasImage: preview)
         lines.append("button: \(state.recordTitle)\(state.canToggle ? "" : " (dimmed)"); help: \(state.recordHelp)")
         lines += PauseButton.labels(state: state)
         if state.choosesDisplay {
@@ -295,20 +276,18 @@ struct CapturePane: View {
             lines.append("display: \(display.name)")
         }
         lines.append("Every: 1 second")
-        lines.append("\(MenuSettings.speedTitle): " + ShareExporter.Speed.allCases.map { $0 == settings.playSpeed ? "[\($0.rawValue)×]" : "\($0.rawValue)×" }.joined(separator: " "))
         if let update, update.status.isWorthShowing { lines += update.labels }
-        lines += ["footer: \(settings.playSpeed.rawValue)× faster; button: Quit (⌘Q)"]
+        lines += ["footer: button: Quit (⌘Q)"]
         return lines
     }
 }
 
 /// The picture at the top of the capture pane. While recording it shows the newest frame,
-/// the time recorded and how long the copy will play. At rest it shows the display that
+/// the time recorded. At rest it shows the display that
 /// will be recorded, drawn, not captured: a live picture would keep screen capture on.
 struct PreviewCard: View {
     let state: CaptureState
     let image: CGImage?
-    let speed: ShareExporter.Speed
 
     static let height: CGFloat = 112
 
@@ -335,9 +314,6 @@ struct PreviewCard: View {
                         }
                     }
                     Spacer()
-                    Pill {
-                        Text(rightText).monospacedDigit().foregroundStyle(Palette.lengthOnPicture)
-                    }
                 }
                 Spacer()
             }
@@ -348,7 +324,7 @@ struct PreviewCard: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.edge))
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Self.spoken(state: state, speed: speed))
+        .accessibilityLabel(Self.spoken(state: state))
     }
 
     private var liveDot: Color {
@@ -368,23 +344,19 @@ struct PreviewCard: View {
         }
     }
 
-    private var rightText: String {
-        state.isRecording ? state.video(at: speed) : "1 hr → \(MenuSettings.hourPlays(at: speed))"
-    }
-
-    static func spoken(state: CaptureState, speed: ShareExporter.Speed) -> String {
+    static func spoken(state: CaptureState) -> String {
         state.isPaused
-            ? "Paused at \(Format.clock(state.elapsed)), \(state.video(at: speed))"
+            ? "Paused at \(Format.clock(state.elapsed))"
             : state.isRecording
-            ? "Recording for \(Format.clock(state.elapsed)), \(state.video(at: speed))"
-            : "Ready to record \(state.display?.name ?? "the display"). An hour plays in \(MenuSettings.hourPlays(at: speed))."
+            ? "Recording for \(Format.clock(state.elapsed))"
+            : "Ready to record \(state.display?.name ?? "the display")"
     }
 
-    static func labels(state: CaptureState, speed: ShareExporter.Speed, hasImage: Bool) -> [String] {
-        let card = PreviewCard(state: state, image: nil, speed: speed)
+    static func labels(state: CaptureState, hasImage: Bool) -> [String] {
+        let card = PreviewCard(state: state, image: nil)
         let picture = state.isPaused ? "sketch of \(state.display?.name ?? "the display") (nothing is captured)"
             : state.isRecording ? (hasImage ? "newest frame" : "no frame yet") : "sketch of \(state.display?.name ?? "the display")"
-        return ["preview: \(card.leftText) | \(card.rightText) | \(picture)"]
+        return ["preview: \(card.leftText) | \(picture)"]
     }
 }
 
@@ -439,7 +411,9 @@ struct Pill<Content: View>: View {
     }
 }
 
-/// The display to record: a picker with more than one display while idle, otherwise its name.
+/// The display to record: a picker with more than one display while idle. Otherwise (one
+/// display, or a recording under way) there is nothing to choose, and it is the display's
+/// name as plain text, with no box around it that would look like a button.
 struct DisplayButton: View {
     let state: CaptureState
     let choose: @MainActor (UInt32) -> Void
@@ -453,19 +427,28 @@ struct DisplayButton: View {
                 .pickerStyle(.inline)
                 .labelsHidden()
             } label: {
-                face(display.name, chevron: true)
+                face(display.name)
             }
             .menuStyle(.button)
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
             .help(CaptureState.displayHelp)
         } else {
-            face(state.display?.name ?? "Main display", chevron: false)
+            HStack(spacing: 6) {
+                Image(systemName: "display")
+                Text(state.display?.name ?? "Main display")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
                 .help(state.isRecording ? "The display being recorded" : "The display OneHertz records")
         }
     }
 
-    private func face(_ name: String, chevron: Bool) -> some View {
+    private func face(_ name: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "display")
                 .foregroundStyle(.secondary)
@@ -476,7 +459,6 @@ struct DisplayButton: View {
             Image(systemName: "chevron.up.chevron.down")
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.secondary)
-                .opacity(chevron ? 1 : 0)
         }
         .font(.callout.weight(.medium))
         .padding(.horizontal, 10)
@@ -525,6 +507,8 @@ struct PauseButton: View {
 /// Stop Capture: red, with a white square.
 struct RecordButtonStyle: ButtonStyle {
     let isRecording: Bool
+    /// A shorter title to show when the button's own does not fit with its margins.
+    var shortTitle: String?
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
@@ -538,10 +522,14 @@ struct RecordButtonStyle: ButtonStyle {
                     .fill(.red)
                     .frame(width: 9, height: 9)
             }
-            configuration.label
+            ViewThatFits(in: .horizontal) {
+                configuration.label.lineLimit(1)
+                if let shortTitle { Text(shortTitle).lineLimit(1) }
+            }
         }
         .font(.body.weight(.semibold))
         .foregroundStyle(isRecording ? Color.white : Palette.onPrimary)
+        .padding(.horizontal, 12)
         .frame(maxWidth: .infinity)
         .frame(height: 36)
         .background(

@@ -1,0 +1,8 @@
+mode monitor  bundle local.spike.inputprobe
+before: CGPreflightListenEventAccess false  AXIsProcessTrusted false
+global monitor created: true
+  3.0  monitor type22 posted x6 | monitor type25 posted x6
+  4.0  monitor type22 posted x4 | monitor type25 posted x4
+  5.0  monitor type22 posted x5 | monitor type25 posted x5
+  6.0  monitor type22 posted x5 | monitor type25 posted x5
+end

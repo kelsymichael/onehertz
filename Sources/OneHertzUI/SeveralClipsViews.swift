@@ -14,6 +14,8 @@ struct SeveralClipsInspector: View {
     let speed: ShareExporter.Speed
     /// The one video being made, of these clips or others.
     let session: SessionExport?
+    /// The video already made of exactly these clips at this speed, if any: the button opens it.
+    var existing: SessionCopy?
     let actions: MenuActions
     let now: Date
     let calendar: Calendar
@@ -103,16 +105,16 @@ struct SeveralClipsInspector: View {
     }
 
     private var exportButton: some View {
-        let disabled = several.isDisabled(session: session)
-        let making = several.isMaking(session)
-        return Button { actions.makeSession(several.recordings) } label: {
+        let disabled = several.isDisabled(session: session, existing: existing)
+        let making = existing == nil && several.isMaking(session)
+        return Button { openOrMake() } label: {
             HStack(spacing: 6) {
                 if making, let session {
                     ProgressView(value: session.fraction).progressViewStyle(.circular).controlSize(.small).tint(.white)
                 } else {
-                    Image(systemName: "film.stack").font(.paneFont(12, .medium))
+                    Image(systemName: existing == nil ? "film.stack" : "play.rectangle").font(.paneFont(12, .medium))
                 }
-                Text(several.buttonTitle(session: session)).font(.paneFont(12.5, .medium)).monospacedDigit()
+                Text(several.buttonTitle(session: session, existing: existing)).font(.paneFont(12.5, .medium)).monospacedDigit()
             }
             .foregroundStyle(.white)
             .frame(maxWidth: .infinity).frame(height: 35)
@@ -123,7 +125,11 @@ struct SeveralClipsInspector: View {
         }
         .buttonStyle(.plain)
         .disabled(disabled)
-        .help(several.help(speed: speed, session: session))
+        .help(several.help(speed: speed, session: session, existing: existing))
+    }
+
+    private func openOrMake() {
+        if let existing { actions.openSession(existing.url) } else { actions.makeSession(several.recordings) }
     }
 
     private func list(_ heading: String, _ clips: [Clip], numbered: Bool) -> some View {
@@ -153,7 +159,9 @@ struct SeveralClipsInspector: View {
         }
     }
 
-    static func labels(several: SeveralClips, speed: ShareExporter.Speed, session: SessionExport?, now: Date, calendar: Calendar) -> [String] {
+    static func labels(
+        several: SeveralClips, speed: ShareExporter.Speed, session: SessionExport?, existing: SessionCopy? = nil, now: Date, calendar: Calendar
+    ) -> [String] {
         var lines = [
             "caption: \(caption.uppercased())",
             "title: \(several.summary)",
@@ -162,7 +170,7 @@ struct SeveralClipsInspector: View {
             "\(ClipInspector.estimatedOutputCaption): \(several.estimatedOutput(speed: speed))",
             "\(heading.uppercased()) / \(ClipInspector.exportFormat)",
             SeveralClipsBar.speedLabel(speed),
-            SeveralClipsBar.buttonLabel(several, speed: speed, session: session),
+            SeveralClipsBar.buttonLabel(several, speed: speed, session: session, existing: existing),
             "no player",
         ]
         if !several.usable.isEmpty {
@@ -188,6 +196,7 @@ struct SeveralClipsBar: View {
     let several: SeveralClips
     let speed: ShareExporter.Speed
     let session: SessionExport?
+    var existing: SessionCopy?
     let actions: MenuActions
     /// Shows the inspector.
     let inspect: () -> Void
@@ -196,9 +205,10 @@ struct SeveralClipsBar: View {
         ViewThatFits(in: .horizontal) {
             ForEach(SelectionBar.Arrangement.ordered.indices, id: \.self) { row(SelectionBar.Arrangement.ordered[$0]) }
         }
-        .frame(maxWidth: .infinity)
-        .background(Palette.strip.opacity(0.95))
-        .background(.regularMaterial)
+        // The whole height the panel gives it: a surface only as tall as its controls
+        // floated as a band with the canvas above and below.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .raisedBar()
         .accessibilityElement(children: .contain)
     }
 
@@ -234,11 +244,13 @@ struct SeveralClipsBar: View {
     }
 
     private func exportButton(icon: Bool) -> some View {
-        let disabled = several.isDisabled(session: session)
-        let title = several.buttonTitle(session: session)
-        return Button { actions.makeSession(several.recordings) } label: {
+        let disabled = several.isDisabled(session: session, existing: existing)
+        let title = several.buttonTitle(session: session, existing: existing)
+        return Button {
+            if let existing { actions.openSession(existing.url) } else { actions.makeSession(several.recordings) }
+        } label: {
             HStack(spacing: 6) {
-                Image(systemName: "film.stack").font(.paneFont(11, .semibold))
+                Image(systemName: existing == nil ? "film.stack" : "play.rectangle").font(.paneFont(11, .semibold))
                 if !icon {
                     Text(title)
                         .font(.paneFont(11.5, .medium).monospacedDigit())
@@ -255,7 +267,7 @@ struct SeveralClipsBar: View {
         }
         .buttonStyle(.plain)
         .disabled(disabled)
-        .help(several.help(speed: speed, session: session))
+        .help(several.help(speed: speed, session: session, existing: existing))
         .accessibilityLabel(title)
     }
 
@@ -263,16 +275,16 @@ struct SeveralClipsBar: View {
         "speed: " + ShareExporter.Speed.allCases.map { $0 == speed ? "[\(WorkspaceText.speedName($0))]" : WorkspaceText.speedName($0) }.joined(separator: " ")
     }
 
-    static func buttonLabel(_ several: SeveralClips, speed: ShareExporter.Speed, session: SessionExport?) -> String {
-        "button: \(several.buttonTitle(session: session))\(several.isDisabled(session: session) ? " (disabled)" : "") (help: \(several.help(speed: speed, session: session)))"
+    static func buttonLabel(_ several: SeveralClips, speed: ShareExporter.Speed, session: SessionExport?, existing: SessionCopy? = nil) -> String {
+        "button: \(several.buttonTitle(session: session, existing: existing))\(several.isDisabled(session: session, existing: existing) ? " (disabled)" : "") (help: \(several.help(speed: speed, session: session, existing: existing)))"
     }
 
-    static func labels(several: SeveralClips, speed: ShareExporter.Speed, session: SessionExport?) -> [String] {
+    static func labels(several: SeveralClips, speed: ShareExporter.Speed, session: SessionExport?, existing: SessionCopy? = nil) -> [String] {
         [
             "clips: \(several.summary)",
             "  \(several.note)",
             speedLabel(speed),
-            buttonLabel(several, speed: speed, session: session),
+            buttonLabel(several, speed: speed, session: session, existing: existing),
             "button: \(SelectionBar.inspectTitle)",
         ]
     }

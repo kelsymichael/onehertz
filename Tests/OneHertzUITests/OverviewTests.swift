@@ -70,11 +70,14 @@ import Testing
         let byDay = sections(.newest)
         #expect(byDay.map(\.title) == ["Today", "Yesterday", "Tue, Dec 1"])
         #expect(byDay.map(\.total) == ["22 min · 3 clips", "10 min · 1 clip", "50 s · 2 clips"])
-        #expect(byDay[0].folded.count == 2 && byDay[0].foldTitle == "2 under a minute")
+        #expect(byDay[0].folded.count == 2 && byDay[0].foldTitle == "2 clips under a minute")
         #expect(byDay[0].shown(unfolded: false).map(\.recording.name) == ["today-long"])
         #expect(byDay[0].shown(unfolded: true).count == 3)
         #expect(byDay[2].folded.isEmpty)
-        #expect(byDay[0].labels.contains { $0.hasPrefix("folded: 2 under a minute") })
+        // The row stays in place and says what a press does: show when shut, hide when open.
+        #expect(byDay[0].foldLabel(unfolded: false) == "Show 2 clips under a minute · 20 s")
+        #expect(byDay[0].foldLabel(unfolded: true) == "Hide 2 clips under a minute · 20 s")
+        #expect(byDay[0].labels.contains { $0.hasPrefix("folded: Show 2 clips under a minute") })
 
         // By length or size there are no days to head, and nothing is folded.
         let flat = sections(.longest)

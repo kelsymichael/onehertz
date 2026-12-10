@@ -48,6 +48,6 @@ package struct WorkspaceView: View {
             layout: WorkspaceLayout(showsSidebar: model.workspaceShowsSidebar, showsInspector: model.workspaceShowsInspector),
             actions: .wired(to: model, host: .window),
             keys: keys,
-            apps: model.appTotals, session: model.sessionExport)
+            apps: model.appTotals, session: model.sessionExport, sessions: model.sessions)
     }
 }

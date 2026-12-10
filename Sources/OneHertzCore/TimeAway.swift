@@ -59,7 +59,9 @@ public struct TimeAway: Sendable, Equatable {
         }
     }
 
-    public static func find(in seconds: [Second]) -> TimeAway {
+    /// For each frame, whether something was happening on screen: a change with another
+    /// within `companionFrames` of it.
+    static func happening(in seconds: [Second]) -> [Bool] {
         let changes = seconds.indices.filter { seconds[$0].screen == .changed }
         var happening = [Bool](repeating: false, count: seconds.count)
         for (index, frame) in changes.enumerated() {
@@ -67,6 +69,11 @@ public struct TimeAway: Sendable, Equatable {
             let after = index + 1 < changes.count && changes[index + 1] - frame <= companionFrames
             happening[frame] = before || after
         }
+        return happening
+    }
+
+    public static func find(in seconds: [Second]) -> TimeAway {
+        let happening = happening(in: seconds)
 
         var spans: [Range<Int>] = []
         var quietSince: Int?

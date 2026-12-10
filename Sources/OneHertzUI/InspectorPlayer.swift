@@ -21,9 +21,18 @@ struct InspectorPlayer: View {
     let make: () -> Void
     /// False for a recording in progress: it has no copy to make yet.
     var canMake = true
+    /// The live preview, for this app's own recording in progress. Read only by the picture that
+    /// draws it (see `ClipPicture`), never here.
+    var live: (@MainActor () -> CGImage?)? = nil
     /// How long the copy plays, from the recording's frames and the copy's speed: the clocks
     /// show it without opening the file.
     var copySeconds: Double?
+
+    func live(_ read: (@MainActor () -> CGImage?)?) -> InspectorPlayer {
+        var copy = self
+        copy.live = read
+        return copy
+    }
 
     func canMake(_ allowed: Bool) -> InspectorPlayer {
         var copy = self
@@ -35,7 +44,7 @@ struct InspectorPlayer: View {
         if let url = playback.url {
             PlayingCopy(url: url, picture: picture, copySeconds: copySeconds).id(url)
         } else {
-            StillPicture(picture: picture, speed: speed, isMaking: isMaking, canMake: canMake, make: make)
+            StillPicture(picture: picture, live: live, speed: speed, isMaking: isMaking, canMake: canMake, make: make)
         }
     }
 
@@ -65,6 +74,7 @@ struct InspectorPlayer: View {
 
 private struct StillPicture: View {
     let picture: CGImage?
+    let live: (@MainActor () -> CGImage?)?
     let speed: ShareExporter.Speed
     let isMaking: Bool
     let canMake: Bool
@@ -72,7 +82,7 @@ private struct StillPicture: View {
 
     var body: some View {
         ZStack {
-            ClipPicture(image: picture)
+            ClipPicture(image: picture, live: live)
             if isMaking {
                 Color.black.opacity(0.2)
                 VStack(spacing: 6) {

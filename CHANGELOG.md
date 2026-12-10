@@ -6,6 +6,48 @@ the source but not yet in a download are listed under Unreleased.
 
 ## Unreleased
 
+## 0.10.0 (alpha), 2026-12-10
+
+- **A made video has an inspector.** Click a "One video" row to see what went into it: how
+  long was recorded, how long it plays and at what speed, its clips in order, with Play
+  and Show in Finder. The day's "One Video" button now says its speed too
+  ("→ 1 min 37 sec at 60×"), so the playing time is not mistaken for the recorded time.
+- **Panels that glide.** The sidebar and the inspector slide in and out instead of
+  jumping, and the clips take the room as they go. A second press on the way turns them
+  round. With Reduce Motion on they change at once, as before.
+- **One video, easier to find.** A day's heading now has a bordered button that says what
+  it makes ("One Video · 10 clips → 1 min at 60×"). Videos you have made show as a row at the
+  head of their day, with Play and Show in Finder, and the button reads "Open One Video"
+  when that day's video already exists.
+- **More filters.** The Filter menu adds Day (Today, Yesterday, Last 7 days), Length,
+  Display when you record more than one, and Agent input.
+- **Short clips show and hide.** A day's clips under a minute sit behind a row right under
+  the heading that reads "Show 3 clips under a minute" and, once open, "Hide".
+- **The bar under the clips stands out.** With the inspector hidden, the selected clip's
+  bar has its own surface in light and dark, and its buttons look like buttons.
+- **Filter chips.** In the window, clicking an app under "Apps in front" now adds a chip
+  under the clips header instead of typing into the filter field. A chip matches the app
+  exactly, several apps can be on at once, and a Filter menu adds "Has copy" and "Not
+  closed". Chips combine with the text filter; Escape or "Clear All" takes them off.
+- **Speed sits with the clips.** In the menu-bar panel the playback speed moved from the
+  capture side to the clips header ("60×"), since it only affects playing and exporting.
+  The header still shows how many clips there are and their total size.
+- **The inspector shows the recording in progress.** Selecting the clip being recorded
+  shows the live picture, as the sidebar and the clip's card do.
+- **Stats & Display opens from its button.** With the sidebar hidden, the popover now
+  hangs from the button that opened it, and the button shows when it is open.
+- **Hands on, hands off.** The inspector shows how much of a clip you drove and how much
+  went on without keyboard or pointer input while the screen kept changing: an agent
+  working, a build, something playing. A strip the length of the clip shows where, with
+  the apps that were in front. It is an estimate from the clip's own log, and nothing new
+  is recorded for it. Older clips, from before the log measured how much of the screen changed, have no estimate. `hz hands <folder>` prints the same.
+- **Agent clicks are counted.** New recordings note, each second, how many clicks and
+  scrolls were posted by software and which program posted them, so a tool that takes the
+  pointer shows as "Agent input" in the inspector. It needs no new permission and reads
+  no positions or keys. Typing by such a tool is not told apart from yours.
+- In the menu-bar panel, the stop button keeps its margins beside Pause and Resume, and
+  the display's name no longer looks like a button when there is nothing to choose.
+
 ## 0.9.0 (alpha), 2026-12-09
 
 - **A day's clips as one video.** In the window, each day's heading has "Export as One

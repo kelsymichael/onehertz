@@ -18,8 +18,18 @@ package struct ClipSection: Identifiable {
     /// A clip shorter than this, closed cleanly and never copied, counts as brief.
     package static let briefSeconds = 60.0
 
-    /// "2 under a minute", on the row that stands for the folded clips.
-    package var foldTitle: String { "\(folded.count) under a minute" }
+    /// "2 clips under a minute": what the row that stands for the folded clips is about.
+    package var foldTitle: String { "\(folded.count) clips under a minute" }
+    /// Their lengths added up ("1 min"), nil when none has a length to read.
+    package var foldDuration: String? {
+        let seconds = clips.filter { folded.contains($0.recording.id) && !$0.recording.isInProgress }
+            .reduce(0.0) { $0 + ($1.recording.summary?.seconds ?? 0) }
+        return seconds > 0 ? Format.length(seconds) : nil
+    }
+    /// What the row says: "Show 3 clips under a minute · 1 min", or "Hide …" once they are out.
+    package func foldLabel(unfolded: Bool) -> String {
+        "\(unfolded ? "Hide" : "Show") \(foldTitle)" + (foldDuration.map { " · \($0)" } ?? "")
+    }
     package static let showHelp = "Show these short clips"
     package static let hideHelp = "Fold the short clips away again"
 
@@ -66,7 +76,7 @@ package struct ClipSection: Identifiable {
         for clip in shown(unfolded: false) { lines += clip.labels(grouped: day != nil) }
         if !folded.isEmpty {
             let names = clips.filter { folded.contains($0.recording.id) }.map { "\($0.headline) \($0.recordedLength ?? "")" }
-            lines.append("folded: \(foldTitle) (help: \(Self.showHelp)): \(names.joined(separator: ", "))")
+            lines.append("folded: \(foldLabel(unfolded: false)) (help: \(Self.showHelp)): \(names.joined(separator: ", "))")
         }
         return lines
     }

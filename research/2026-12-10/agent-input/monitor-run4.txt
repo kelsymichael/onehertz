@@ -1,0 +1,1 @@
+# t  hid deltas | combined deltas | idle hid, idle combined   (keyDown leftDown rightDown scroll moved)

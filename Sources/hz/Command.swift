@@ -31,6 +31,10 @@ enum Command {
           For a recording that was not closed (the app quit, or the Mac lost power): count
           the frames that reached master.mov and write the missing summary.json, so the
           recording has a length again. The master is only read.
+      hz hands <FOLDER>
+          Estimate how much of a recording had hands on (keyboard or pointer input), hands
+          off (the screen kept changing for 10 s or more without input: an agent working,
+          or something playing) and away. Reads the log and the master's index only.
       hz --version
 
     hz never overwrites or deletes a file.
@@ -52,6 +56,9 @@ enum Command {
             case "recover":
                 arguments.removeFirst()
                 try await recover(arguments)
+            case "hands":
+                arguments.removeFirst()
+                try await hands(arguments)
             case "--version":
                 print("hz \(OneHertz.version)")
             case nil, "--help", "-h":
@@ -176,6 +183,30 @@ enum Command {
         print("→ \(folder.summary.path)")
     }
 
+    // MARK: hands
+
+    static func hands(_ arguments: [String]) async throws {
+        guard arguments.count == 1, let path = arguments.first, !path.hasPrefix("-") else {
+            throw UsageError("hands takes one recording folder.")
+        }
+        let folder = SessionFolder(url: URL(fileURLWithPath: path))
+        // Without a master to measure, nothing counts as away but the lock screen.
+        let away = (try? await TimeAway.measure(folder: folder)) ?? TimeAway.none
+        guard let hands = try Hands.read(folder: folder, away: away) else {
+            print("No estimate: \(folder.context.path) is missing or does not say how much of the screen changed.")
+            return
+        }
+        func row(_ name: String, _ kind: Hands.Kind) -> String {
+            let seconds = hands.seconds(kind)
+            return "\(name) \(seconds) s (\(hands.frames > 0 ? seconds * 100 / hands.frames : 0)%)"
+        }
+        print("\(hands.frames) frames: \(row("hands on", .on)), \(row("agent input", .agent)), \(row("hands off", .off)), \(row("away", .away))")
+        if !hands.offApps.isEmpty { print("In front while hands were off: \(hands.offApps.joined(separator: ", "))") }
+        for span in hands.spans where span.kind == .off {
+            print("  hands off \(span.frames.lowerBound)..<\(span.frames.upperBound) (\(span.frames.count) s)")
+        }
+    }
+
     // MARK: session
 
     static func session(_ arguments: [String]) async throws {
@@ -227,6 +258,7 @@ enum Command {
             try? FileHandle.standardError.write(contentsOf: Data("\r\(Int(fraction * 100))%".utf8))
         }
         if watched { try? FileHandle.standardError.write(contentsOf: Data("\r    \r".utf8)) }
+        try? SessionRecord(sources: sources, preset: preset, result: result).writeNew(beside: output)
         if result.skippedFrames > 0 {
             print("Left out \(RecordingLibrary.lengthLabel(seconds: Double(result.skippedFrames))) away "
                 + "(\(result.skippedFrames) frames, \(result.holds) marked \(result.holds == 1 ? "gap" : "gaps")).")

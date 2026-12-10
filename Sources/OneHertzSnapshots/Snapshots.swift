@@ -242,14 +242,15 @@ enum Snapshots {
             notice: RecorderModel.Notice? = nil, preview: CGImage? = nil, now: Date = today,
             width: CGFloat = WorkspaceMetrics.defaultWidth, height: CGFloat = WorkspaceMetrics.defaultHeight,
             exporting: @escaping (Recording) -> (kind: RecordingLibrary.Copy.Kind, fraction: Double)? = { _ in nil },
-            apps: [SessionContext.App]? = nil, session: SessionExport? = nil
+            apps: [SessionContext.App]? = nil, session: SessionExport? = nil, sessions: [SessionCopy] = []
         ) {
             var initial = initial
             initial.width = width
             let workspace = WorkspacePanel(
-                capture: capture, preview: preview, notice: notice, recordings: recordings, details: details,
+                capture: capture, preview: preview, livePicture: preview.map { image in { _ in image } }, notice: notice,
+                recordings: recordings, details: details,
                 exporting: exporting, update: UpdateState(status: .upToDate),
-                settings: settings, layout: layout, initial: initial, apps: apps, session: session, now: now)
+                settings: settings, layout: layout, initial: initial, apps: apps, session: session, sessions: sessions, now: now)
             scenes.append(Scene(
                 name: name,
                 view: AnyView(workspace.frame(width: width, height: height)),
@@ -260,17 +261,61 @@ enum Snapshots {
         // The states around the three layouts: nothing selected, a filter that matches, one
         // that matches nothing, a recording in progress, Preferences, a first launch, the list.
         workspaceScene("workspace-none", initial: WorkspacePanel.Initial())
+        workspaceScene("workspace-unfolded", initial: WorkspacePanel.Initial(selected: list[1].id, unfoldsEveryDay: true))
         workspaceScene("workspace-none-bar", layout: WorkspaceLayout(showsInspector: false), initial: WorkspacePanel.Initial())
         workspaceScene("workspace-filter", initial: WorkspacePanel.Initial(selected: list[1].id, query: "figma"))
         workspaceScene("workspace-filter-none", initial: WorkspacePanel.Initial(query: "zzz"))
-        // A click on Figma in "Apps in front": its row marked, and every clip that used Figma,
-        // the ones another app led included.
-        workspaceScene("workspace-app-filter", initial: WorkspacePanel.Initial(query: "Figma"), apps: apps)
+        // A click on Figma in "Apps in front" turns on its chip: its row marked, the chip
+        // under the header, and every clip that used Figma, the ones another app led included.
+        let figma = ClipFilters(apps: ["Figma"])
+        workspaceScene("workspace-app-filter", initial: WorkspacePanel.Initial(filters: figma), apps: apps)
         workspaceScene(
             "workspace-app-filter-strip", layout: WorkspaceLayout(showsSidebar: false, showsInspector: false),
-            initial: WorkspacePanel.Initial(query: "Figma"), apps: apps)
+            initial: WorkspacePanel.Initial(filters: figma), apps: apps)
+        // Two apps and a state: any of the apps, with a copy; "Clear All" appears.
         workspaceScene(
-            "workspace-recording", capture: recording, recordings: [live] + list.prefix(5), details: withLive,
+            "workspace-chips-three", initial: WorkspacePanel.Initial(filters: ClipFilters(apps: ["Figma", "Xcode"], states: [.hasCopy])),
+            apps: apps)
+        // Chips and the text field together.
+        workspaceScene(
+            "workspace-chips-and-text", initial: WorkspacePanel.Initial(query: "design", filters: ClipFilters(apps: ["Figma"])), apps: apps)
+        // Chips that match nothing together.
+        workspaceScene(
+            "workspace-chips-none", initial: WorkspacePanel.Initial(filters: ClipFilters(apps: ["Blender", "Notes"], states: [.notClosed, .hasCopy])),
+            apps: apps)
+        // The narrowest column: the chips scroll sideways rather than squeeze.
+        workspaceScene(
+            "workspace-chips-w440", layout: WorkspaceLayout(showsSidebar: false, showsInspector: false),
+            initial: WorkspacePanel.Initial(filters: ClipFilters(apps: ["Figma", "Xcode"], states: [.hasCopy, .notClosed])),
+            width: 440, apps: apps)
+        // The other chip kinds: a day and a length; a display and agent input; six chips at 440.
+        let displayNames = ["Built-in Display", "Studio Display"]
+        let withDisplays: (Recording) -> ClipDetails = { recording in
+            var made = details(recording)
+            let index = list.firstIndex { $0.id == recording.id } ?? 0
+            made.displayName = displayNames[index % 2]
+            if index % 2 == 0, let hands = made.hands {
+                let end = hands.frames
+                made.hands = Hands(spans: hands.spans + [Hands.Span(kind: .agent, frames: end..<(end + 90))], offApps: hands.offApps)
+            }
+            return made
+        }
+        workspaceScene(
+            "workspace-chips-day-length",
+            initial: WorkspacePanel.Initial(filters: ClipFilters(days: [.today, .yesterday], lengths: [.medium])))
+        workspaceScene(
+            "workspace-chips-display-agent", details: withDisplays,
+            initial: WorkspacePanel.Initial(filters: ClipFilters(displays: ["Built-in Display"], agentInput: true)))
+        workspaceScene(
+            "workspace-chips-six-w440", layout: WorkspaceLayout(showsSidebar: false, showsInspector: false), details: withDisplays,
+            initial: WorkspacePanel.Initial(filters: ClipFilters(
+                apps: ["Figma"], states: [.hasCopy], days: [.lastWeek], lengths: [.over], displays: ["Built-in Display"], agentInput: true)),
+            width: 440, apps: apps)
+        workspaceScene(
+            // The recording's clip has no picture of its own: the card, the row and the inspector draw
+            // the live preview through `livePicture`, as the app does.
+            "workspace-recording", capture: recording, recordings: [live] + list.prefix(5),
+            details: { $0.isInProgress ? ClipDetails() : details($0) },
             settings: MenuSettings(playSpeed: .x120, loginItem: .off, checksAutomatically: false),
             initial: WorkspacePanel.Initial(selected: live.id), preview: preview, now: liveNow,
             exporting: { $0.id == making ? (kind: .share(speed: .x120, height: 1080), fraction: 0.4) : nil })
@@ -287,14 +332,41 @@ enum Snapshots {
         workspaceScene(
             "workspace-session", initial: WorkspacePanel.Initial(),
             session: SessionExport(recordings: Set(together.map(\.id)), fraction: 0.4))
+        var listSettings = workspaceSettings
+        listSettings.layout = .list
+        // Videos already made, at the head of the day of their first clip: one that is the
+        // newest day's clips at the window's speed (its heading says "Open One Video"), and an
+        // older file with no sidecar (only what its name gives). Grid, list, and the narrowest column.
+        func madeVideo(_ clips: [Recording], speed: ShareExporter.Speed, made: Date, sidecar: Bool = true) -> SessionCopy {
+            let ordered = clips.sorted { ($0.created ?? .distantPast, $0.name) < ($1.created ?? .distantPast, $1.name) }
+            let name = RecordingLibrary.sessionName(
+                first: ordered[0].name, clips: ordered.count, speed: speed, height: RecordingLibrary.Copy.Kind.standardHeight)
+            let seconds = clips.reduce(0.0) { $0 + ($1.summary?.seconds ?? 0) }
+            let record = SessionRecord(
+                sources: ordered.map(\.name), speed: speed.rawValue, height: RecordingLibrary.Copy.Kind.standardHeight, made: made,
+                videoSeconds: seconds / Double(speed.rawValue), recordedSeconds: seconds)
+            return SessionCopy(
+                url: URL(fileURLWithPath: "/made-up/Sessions/\(name)"), bytes: 4_000_000, record: sidecar ? record : nil,
+                nameFacts: .init(first: ordered[0].name, clips: ordered.count, height: RecordingLibrary.Copy.Kind.standardHeight, speed: speed.rawValue),
+                made: sidecar ? made : nil)
+        }
+        let madeVideos = [
+            madeVideo(together, speed: .x120, made: today),
+            madeVideo(Array(together.prefix(2)), speed: .x60, made: today.addingTimeInterval(-3600), sidecar: false),
+        ]
+        workspaceScene("workspace-videos", initial: WorkspacePanel.Initial(), sessions: madeVideos)
+        // A made video selected: the inspector is about it, with both of its times.
+        workspaceScene("workspace-video-selected", initial: WorkspacePanel.Initial(selectedSession: madeVideos[0].id), sessions: madeVideos)
+        workspaceScene("workspace-videos-list", settings: listSettings, initial: WorkspacePanel.Initial(), sessions: madeVideos)
+        workspaceScene(
+            "workspace-videos-w440", layout: WorkspaceLayout(showsSidebar: false, showsInspector: false),
+            initial: WorkspacePanel.Initial(), width: 440, height: 700, sessions: madeVideos)
         workspaceScene("workspace-preferences", initial: WorkspacePanel.Initial(selected: list[1].id, showsPreferences: true))
         workspaceScene(
             "workspace-empty", capture: first, recordings: [], initial: WorkspacePanel.Initial(),
             notice: RecorderModel.Notice(
                 text: "OneHertz needs permission to record the screen. Allow OneHertz in System Settings › Privacy & Security, then quit OneHertz and open it again.",
                 needsPermission: true))
-        var listSettings = workspaceSettings
-        listSettings.layout = .list
         workspaceScene("workspace-list", settings: listSettings, initial: WorkspacePanel.Initial(selected: list[1].id, hovered: list[2].id))
 
         // Several clips selected by hand: the inspector's summary and "Export as One Video",
@@ -386,9 +458,27 @@ enum Snapshots {
             let lead = context.flatMap { $0.components(separatedBy: " · ").first }
             let used = (lead.map { [$0] } ?? []) + (index % 3 == 0 && lead != nil && lead != "Figma" ? ["Figma"] : [])
             table[recording.id] = ClipDetails(
-                picture: context == nil ? nil : madeUpPicture(seed: index), context: context, apps: used)
+                picture: context == nil ? nil : madeUpPicture(seed: index), context: context, apps: used,
+                hands: context == nil ? nil : madeUpHands(frames: recording.summary?.frames ?? 0, seed: index))
         }
         return { table[$0.id] ?? ClipDetails() }
+    }
+
+    /// Made-up hands for a recording of `frames` frames: typing, a stretch left to a chat
+    /// app, typing again and, for every other one, some time away.
+    static func madeUpHands(frames: Int, seed: Int) -> Hands? {
+        guard frames >= 40 else { return nil }
+        let cuts = [0, frames * 3 / 10, frames * (5 + seed % 3) / 10, frames * 9 / 10, frames]
+        let kinds: [Hands.Kind] = [.on, .off, .on, seed % 2 == 0 ? .away : .on]
+        var spans: [Hands.Span] = []
+        for (index, kind) in kinds.enumerated() where cuts[index] < cuts[index + 1] {
+            if let last = spans.last, last.kind == kind {
+                spans[spans.count - 1].frames = last.frames.lowerBound..<cuts[index + 1]
+            } else {
+                spans.append(Hands.Span(kind: kind, frames: cuts[index]..<cuts[index + 1]))
+            }
+        }
+        return Hands(spans: spans, offApps: seed % 3 == 0 ? ["Chat", "Terminal"] : ["Chat"])
     }
 
     /// A made-up screen: a wallpaper gradient with a couple of windows on it.

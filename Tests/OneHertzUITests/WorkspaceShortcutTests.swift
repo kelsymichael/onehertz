@@ -43,6 +43,10 @@ import Testing
         #expect(Action.choose(showsPreferences: true, searchFocused: false) == .closePreferences)
         #expect(Action.choose(showsPreferences: false, searchFocused: true) == .filterField)
         #expect(Action.choose(showsPreferences: false, searchFocused: false) == .clearSelection)
+        // Chips on: Escape outside the field takes them off before the selection.
+        #expect(Action.choose(showsPreferences: false, searchFocused: false, hasChips: true) == .clearFilters)
+        #expect(Action.choose(showsPreferences: false, searchFocused: true, hasChips: true) == .filterField)
+        #expect(Action.choose(showsPreferences: true, searchFocused: false, hasChips: true) == .closePreferences)
     }
 
     /// A key runs what was set last, whichever pass the button that sent it was made in.

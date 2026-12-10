@@ -82,6 +82,8 @@ extension MenuActions {
         actions.toggleRecording = { model.toggle() }
         actions.togglePause = { model.togglePause() }
         actions.makeSession = { model.makeSession($0) }
+        actions.openSession = { model.openSession($0) }
+        actions.revealSession = { model.revealSession($0) }
         actions.chooseDisplay = { model.chooseDisplay($0) }
         actions.play = { model.play($0, $1) }
         actions.make = { model.make($0, $1) }
@@ -129,6 +131,9 @@ package struct MenuActions {
     package var make: @MainActor (Recording, RecordingLibrary.Copy.Kind) -> Void = { _, _ in }
     /// Makes one video of several recordings and shows it in Finder.
     package var makeSession: @MainActor ([Recording]) -> Void = { _ in }
+    /// Plays a made one-video file, and shows it in Finder.
+    package var openSession: @MainActor (URL) -> Void = { _ in }
+    package var revealSession: @MainActor (URL) -> Void = { _ in }
     package var reveal: @MainActor (Recording) -> Void = { _ in }
     /// Shows the recording's folder in Finder, selected, so the person can delete it there.
     /// OneHertz never deletes or moves a file itself.
@@ -276,7 +281,7 @@ package struct MenuPanel: View {
             .background(Palette.pane)
             Rectangle().fill(Palette.line).frame(width: 1)
             ClipsPane(
-                notice: notice, sections: sections, layout: settings.layout, sort: settings.sort, actions: actions,
+                notice: notice, sections: sections, layout: settings.layout, sort: settings.sort, speed: settings.playSpeed, actions: actions,
                 hovered: hovered, summary: recordings.isEmpty ? nil : summary,
                 overview: (stats, apps, calendar), showsOverview: settings.showsOverview)
         }
@@ -314,7 +319,7 @@ package struct MenuPanel: View {
         lines += startsInPreferences
             ? PreferencesPane.labels(update: update, settings: settings)
             : CapturePane.labels(state: capture, update: update, settings: settings, preview: preview != nil, opensWindow: host == .menu)
-        lines += ["== right pane", ClipsPane.headerLabel(layout: settings.layout, sort: settings.sort, summary: recordings.isEmpty ? nil : summary)]
+        lines += ["== right pane", ClipsPane.headerLabel(layout: settings.layout, sort: settings.sort, speed: settings.playSpeed, summary: recordings.isEmpty ? nil : summary)]
         if let notice { lines += ["notice: \(notice.text)"] }
         if recordings.isEmpty { return lines + ClipsPane.emptyLabels }
         lines += OverviewStrip.labels(stats: stats, apps: apps, calendar: calendar, isOpen: settings.showsOverview)
@@ -330,6 +335,8 @@ struct ClipsPane: View {
     let sections: [ClipSection]
     let layout: ClipLayout
     let sort: ClipSort
+    /// The share-copy speed a click plays and an export makes.
+    let speed: ShareExporter.Speed
     let actions: MenuActions
     let hovered: Recording.ID?
     let summary: String?
@@ -384,6 +391,13 @@ struct ClipsPane: View {
         let shown = section.shown(unfolded: isUnfolded)
         let grouped = section.day != nil
         VStack(spacing: layout == .grid ? 8 : 2) {
+            // The fold's row stays first, shut or open, so it also folds the clips away again.
+            if !section.folded.isEmpty {
+                FoldRow(section: section, isUnfolded: isUnfolded) {
+                    guard let day = section.day else { return }
+                    unfolded = isUnfolded ? unfolded.subtracting([day]) : unfolded.union([day])
+                }
+            }
             switch layout {
             case .grid:
                 // Two columns at the panel's own width, more as the window widens.
@@ -399,13 +413,6 @@ struct ClipsPane: View {
                     }
                 }
             }
-            // A slim row under the day's clips, so a lone tile never takes a card's room.
-            if !section.folded.isEmpty {
-                FoldRow(section: section, isUnfolded: isUnfolded) {
-                    guard let day = section.day else { return }
-                    unfolded = isUnfolded ? unfolded.subtracting([day]) : unfolded.union([day])
-                }
-            }
         }
     }
 
@@ -415,13 +422,40 @@ struct ClipsPane: View {
             play: { actions.play(recording, $0) }, reveal: { actions.reveal(recording) }, appear: { actions.appear(recording) })
     }
 
+    static func speedLabel(_ speed: ShareExporter.Speed) -> String { "Play at \(WorkspaceText.speedName(speed))" }
+    static let speedHelp = "How fast the copies play and export: an hour plays in"
+
+    /// The speed menu: "Play at 60×", or "60×" when the header has no room for the words.
+    private func speedMenu(short: Bool) -> some View {
+        Menu {
+            Picker(MenuSettings.speedTitle, selection: Binding(get: { speed }, set: { actions.setPlaySpeed($0) })) {
+                ForEach(ShareExporter.Speed.allCases, id: \.self) { Text(MenuSettings.title(for: $0)).tag($0) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            Text(short ? WorkspaceText.speedName(speed) : Self.speedLabel(speed))
+                .font(.caption.weight(.medium))
+                .monospacedDigit()
+                .lineLimit(1)
+                .contentShape(Rectangle())
+                .accessibilityLabel(Self.speedLabel(speed))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .foregroundStyle(speed == .x60 ? Color.secondary : Palette.length)
+        .help("\(Self.speedHelp) \(MenuSettings.hourPlays(at: speed))")
+    }
+
+    /// The header, in the widest arrangement that fits. The count and size are always there:
+    /// first the speed's words go ("Play at 60×" becomes "60×"), then Finder's, then the
+    /// "CLIPS" title (the summary reads as the title), and last the summary itself shortens
+    /// ("128 · 12.34 GB"). Nothing is squeezed.
     private var header: some View {
-        HStack(spacing: 10) {
-            Text(Self.title)
-                .textCase(.uppercase)
-                .font(.subheadline.weight(.semibold))
-                .tracking(0.6)
-                .foregroundStyle(.secondary)
+        // The fixed controls (and ⌘I) are made once; only what is around them steps down.
+        let controls = HStack(spacing: 10) {
             Button {
                 actions.setShowsOverview(!showsOverview)
             } label: {
@@ -456,24 +490,56 @@ struct ClipsPane: View {
             .fixedSize()
             .foregroundStyle(sort == .newest ? Color.secondary : Palette.length)
             .help("\(Self.sortHelp): \(sort.title)")
+        }
+        return ViewThatFits(in: .horizontal) {
+            headerRow(controls, title: true, shortSpeed: false, finderWords: true, shortSummary: false)
+            headerRow(controls, title: true, shortSpeed: true, finderWords: true, shortSummary: false)
+            headerRow(controls, title: true, shortSpeed: true, finderWords: false, shortSummary: false)
+            headerRow(controls, title: false, shortSpeed: true, finderWords: false, shortSummary: false)
+            headerRow(controls, title: false, shortSpeed: true, finderWords: false, shortSummary: true)
+        }
+    }
+
+    private func headerRow<Controls: View>(
+        _ controls: Controls, title: Bool, shortSpeed: Bool, finderWords: Bool, shortSummary: Bool
+    ) -> some View {
+        HStack(spacing: 10) {
+            if title {
+                Text(Self.title)
+                    .textCase(.uppercase)
+                    .font(.subheadline.weight(.semibold))
+                    .tracking(0.6)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            controls
+            speedMenu(short: shortSpeed)
             if let summary {
-                Text(summary)
+                Text(shortSummary ? Self.shortened(summary) : summary)
                     .font(.caption)
                     .monospacedDigit()
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(title ? .tertiary : .secondary)
                     .lineLimit(1)
+                    .fixedSize()
             }
             Spacer(minLength: 4)
             Button {
                 actions.openFolder()
             } label: {
                 Label(Self.finderTitle, systemImage: "folder")
+                    .labelStyle(FinderLabelStyle(showsTitle: finderWords))
             }
             .buttonStyle(.borderless)
             .font(.callout.weight(.medium))
             .foregroundStyle(Palette.length)
             .help(Self.finderHelp)
         }
+    }
+
+    /// "128 clips · 12.34 GB" as "128 · 12.34 GB", the last step before anything is cut.
+    static func shortened(_ summary: String) -> String {
+        summary.replacingOccurrences(of: " clips", with: "").replacingOccurrences(of: " clip", with: "")
     }
 
     private var empty: some View {
@@ -495,8 +561,8 @@ struct ClipsPane: View {
     static let emptyText = "Press Record. Each recording shows up here, with a picture and the apps you used."
     static var emptyLabels: [String] { ["empty: \(emptyTitle) / \(emptyText)"] }
 
-    static func headerLabel(layout: ClipLayout, sort: ClipSort = .newest, summary: String?) -> String {
-        "header: \(title.uppercased()); button: Overview (⌘I, help: \(overviewHelp)); [\(layout == .grid ? "grid" : "list")] sort menu: \(ClipSort.allCases.map { $0 == sort ? "[\($0.title)]" : $0.title }.joined(separator: ", ")); \(summary ?? ""); button: \(finderTitle) (help: \(finderHelp))"
+    static func headerLabel(layout: ClipLayout, sort: ClipSort = .newest, speed: ShareExporter.Speed = .x60, summary: String?) -> String {
+        "header: \(title.uppercased()); button: Overview (⌘I, help: \(overviewHelp)); [\(layout == .grid ? "grid" : "list")] sort menu: \(ClipSort.allCases.map { $0 == sort ? "[\($0.title)]" : $0.title }.joined(separator: ", ")); speed menu: \(ShareExporter.Speed.allCases.map { $0 == speed ? "[\(WorkspaceText.speedName($0))]" : WorkspaceText.speedName($0) }.joined(separator: ", ")) (\(Self.speedLabel(speed))); \(summary ?? ""); button: \(finderTitle) (help: \(finderHelp))"
     }
 }
 
@@ -647,6 +713,19 @@ struct WindowVisibility: NSViewRepresentable {
             guard now != shown else { return }
             shown = now
             changed(now)
+        }
+    }
+}
+
+/// The Finder button's label: the words and the icon, or the icon alone.
+private struct FinderLabelStyle: LabelStyle {
+    let showsTitle: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        if showsTitle {
+            Label(configuration)
+        } else {
+            configuration.icon
         }
     }
 }
