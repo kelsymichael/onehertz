@@ -1029,3 +1029,36 @@ func sessionFolderRefusesAFolderThatHoldsARecordingFile(name: String) throws {
     let items = CopyMenu(masterFrames: nil).sections.flatMap(\.items)
     #expect(items.map(\.title) == ["60×", "120×", "240×", "480×", "Original (60 fps)", "Original (120 fps)"])
 }
+
+// MARK: Pausing
+
+@Test func aTickLandsAtTheHostClocksTimeSinceTheFirst() {
+    var timeline = TickTimeline()
+    func host(_ seconds: Double) -> CMTime { CMTime(seconds: 5000 + seconds, preferredTimescale: 600) }
+    #expect(timeline.time(at: host(0), after: .invalid) == .zero)
+    #expect(timeline.time(at: host(1), after: .zero).seconds == 1)
+    #expect(abs(timeline.time(at: host(2.02), after: CMTime(value: 1, timescale: 1)).seconds - 2.02) < 0.01)
+}
+
+@Test func afterAPauseTheNextFrameFollowsTheLastByOneSecond() {
+    var timeline = TickTimeline()
+    func host(_ seconds: Double) -> CMTime { CMTime(seconds: 5000 + seconds, preferredTimescale: 600) }
+    _ = timeline.time(at: host(0), after: .invalid)
+    let last = timeline.time(at: host(7), after: CMTime(value: 6, timescale: 1))
+    #expect(last.seconds == 7)
+    // Paused for twenty minutes: the master holds no gap.
+    timeline.rebase()
+    #expect(timeline.time(at: host(1207), after: last).seconds == 8)
+    #expect(timeline.time(at: host(1208), after: CMTime(value: 8, timescale: 1)).seconds == 9)
+    // And again after a second pause.
+    timeline.rebase()
+    #expect(timeline.time(at: host(5000), after: CMTime(value: 9, timescale: 1)).seconds == 10)
+}
+
+@Test func aRecorderThatIsNotRunningCannotPauseOrResume() async throws {
+    let recorder = ScreenRecorder(folder: SessionFolder(url: try Fixtures.newFolder().appendingPathComponent("session")))
+    #expect(!recorder.isPaused)
+    await #expect(throws: OneHertzError.self) { try await recorder.pause() }
+    await #expect(throws: OneHertzError.self) { try await recorder.resume() }
+    #expect(!recorder.isPaused)
+}

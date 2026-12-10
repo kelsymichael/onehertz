@@ -17,6 +17,7 @@ package final class WorkspaceDerivedCache {
         var picture: ObjectIdentifier?
         var context: String?
         var displayName: String?
+        var apps: [String]
         var exportKind: RecordingLibrary.Copy.Kind?
         var exportFraction: Double?
 
@@ -24,6 +25,7 @@ package final class WorkspaceDerivedCache {
             picture = details.picture.map(ObjectIdentifier.init)
             context = details.context
             displayName = details.displayName
+            apps = details.apps
             exportKind = export?.kind
             exportFraction = export?.fraction
         }

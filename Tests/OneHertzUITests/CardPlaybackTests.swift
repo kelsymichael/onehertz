@@ -91,7 +91,7 @@ import Testing
         let exporting = clip(recording("busy"), export: (kind: share60, fraction: 0.4))
         let lines = WorkspaceClipsPane.labels(
             sections: ClipSection.sections([made, notMade, live, exporting], sort: .newest, now: Date(timeIntervalSinceReferenceDate: 800_000_100), calendar: Calendar(identifier: .gregorian)),
-            isLibraryEmpty: false, query: "", layout: .grid, notice: nil, selected: nil, speed: .x120)
+            isLibraryEmpty: false, query: "", layout: .grid, notice: nil, selected: [], speed: .x120)
         #expect(lines.filter { $0.contains("plays the 120× copy here") }.count == 1)
         #expect(lines.filter { $0.contains("play button: makes the 120× copy") }.count == 1)
         // A recording in progress and a copy being made have no play button line.
@@ -99,7 +99,7 @@ import Testing
         #expect(lines.contains { $0.contains("making a copy: 40%") })
         let list = WorkspaceClipsPane.labels(
             sections: ClipSection.sections([made], sort: .newest, now: Date(timeIntervalSinceReferenceDate: 800_000_100), calendar: Calendar(identifier: .gregorian)),
-            isLibraryEmpty: false, query: "", layout: .list, notice: nil, selected: nil)
+            isLibraryEmpty: false, query: "", layout: .list, notice: nil, selected: [])
         #expect(!list.contains { $0.hasPrefix("  play button") })
     }
 

@@ -105,4 +105,47 @@ import UserNotifications
         // A master too broken to read still gets a notice.
         #expect(RecordingAlertText.cutOff(recording("b", closed: false), summary: nil).contains("was not closed"))
     }
+
+    // MARK: Pausing
+
+    @Test func aPausedRecordingCountsOnlyTheTimeItRecorded() {
+        let start = Date(timeIntervalSinceReferenceDate: 800_000_000)
+        func at(_ seconds: TimeInterval) -> Date { start.addingTimeInterval(seconds) }
+        var clock = PauseClock()
+        #expect(clock.recorded(since: start, at: at(90)) == 90 && !clock.isPaused)
+        clock.pause(at: at(100))
+        // Paused, the time stands still.
+        #expect(clock.isPaused)
+        #expect(clock.recorded(since: start, at: at(100)) == 100)
+        #expect(clock.recorded(since: start, at: at(1300)) == 100)
+        // A second Pause while paused changes nothing.
+        clock.pause(at: at(500))
+        clock.resume(at: at(1300))
+        #expect(!clock.isPaused)
+        #expect(clock.recorded(since: start, at: at(1330)) == 130)
+        // Two pauses add up; a Resume with no pause changes nothing.
+        clock.resume(at: at(1340))
+        clock.pause(at: at(1400))
+        clock.resume(at: at(1460))
+        #expect(clock.recorded(since: start, at: at(1500)) == 240)
+    }
+
+    @Test func aRecordingThatCannotGoOnSaysWhy() {
+        #expect(RecordingAlertText.couldNotResume("the display is gone") == "it could not go on after the pause (the display is gone)")
+    }
+
+    @Test func aPausedRecordingRemindsAFewTimesAndThenStops() {
+        // Ten minutes, half an hour, an hour: later each time, and a fixed few.
+        #expect(PauseReminder.delays == [600, 1800, 3600])
+        #expect(PauseReminder.delays == PauseReminder.delays.sorted())
+        #expect(PauseReminder.title == "OneHertz is still paused")
+        let body = PauseReminder.body(pausedAt: Date(timeIntervalSinceReferenceDate: 800_000_000))
+        #expect(body.hasPrefix("Paused since ") && body.contains("Nothing is being recorded"))
+    }
+
+    @Test @MainActor func everyReminderHasItsOwnIdentifierApartFromTheAlarm() {
+        #expect(SystemAlerts.reminderIDs.count == PauseReminder.delays.count)
+        #expect(Set(SystemAlerts.reminderIDs).count == SystemAlerts.reminderIDs.count)
+        #expect(!SystemAlerts.reminderIDs.contains(SystemAlerts.alarmID))
+    }
 }

@@ -12,6 +12,8 @@ package struct MenuBarBadge: Equatable, Sendable {
         case ready
         /// Recording or saving: red.
         case recording
+        /// Paused: orange, with the time recorded so far standing still.
+        case paused
         /// Starting, before the first frame: a faint red.
         case starting
         /// Something needs a look (a recording cut short, a failed update): orange.
@@ -118,6 +120,7 @@ package struct MenuBarBadge: Equatable, Sendable {
         switch dot {
         case .ready: .labelColor.withAlphaComponent(0.7)
         case .recording: .systemRed
+        case .paused: .systemOrange
         case .starting: .systemRed.withAlphaComponent(0.4)
         case .attention: .systemOrange
         case .update: .controlAccentColor
@@ -144,6 +147,7 @@ package struct MenuBarMark: View {
         let clock = Format.clock(model.elapsed)
         switch model.phase {
         case .recording: return badge(.recording, showing: clock, "recording, \(clock)")
+        case .paused: return badge(.paused, showing: clock, "paused at \(clock)")
         case .starting: return badge(.starting, showing: "0:00", "starting")
         case .stopping: return badge(.recording, showing: clock, "saving the recording")
         case .idle: break

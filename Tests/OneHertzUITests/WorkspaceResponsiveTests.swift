@@ -42,6 +42,11 @@ import Testing
         width(SelectionBar(clip: clip, speed: .x120, actions: MenuActions(), inspect: {}).row(arrangement))
     }
 
+    private func severalWidth(_ arrangement: SelectionBar.Arrangement, session: SessionExport? = nil) -> CGFloat {
+        let several = SeveralClips([clip("a"), clip("b"), clip("c")])
+        return width(SeveralClipsBar(several: several, speed: .x120, session: session, actions: MenuActions(), inspect: {}).row(arrangement))
+    }
+
     private func stripWidth(_ arrangement: WorkspaceStrip.Arrangement, phase: CaptureState.Phase = .saving) -> CGFloat {
         let strip = WorkspaceStrip(
             state: CaptureState(phase: phase), stats: UsageStats(recordings: []), apps: nil, calendar: .current,
@@ -83,8 +88,15 @@ import Testing
         #expect(bar + 16 <= room, "bar \(bar) of \(room)")
         #expect(toolbar + 16 <= room, "toolbar \(toolbar) of \(room)")
         #expect(strip + 16 <= room, "strip \(strip) of \(room)")
+        // The bar for several clips steps down the same way and fits too, its button
+        // reading the progress included.
+        let several = SelectionBar.Arrangement.ordered.map { severalWidth($0) }
+        #expect(zip(several, several.dropFirst()).allSatisfy { $0 > $1 }, "\(several)")
+        #expect(severalWidth(.narrowest) + 16 <= room, "several \(several)")
+        let making = SessionExport(recordings: ["/made-up/a", "/made-up/b", "/made-up/c"], fraction: 1)
+        #expect(severalWidth(.narrowest, session: making) + 16 <= room)
         // Every column shown, window at its minimum: the centre is a full card wide.
         let card = WorkspaceMetrics.cardMinimumWidth + 32
-        #expect(WorkspaceMetrics.minimumWidth - WorkspaceMetrics.sidebarWidth - WorkspaceMetrics.inspectorWidth >= card)
+        #expect(WorkspaceMetrics.everyColumnWidth - WorkspaceMetrics.sidebarWidth - WorkspaceMetrics.inspectorWidth >= card)
     }
 }

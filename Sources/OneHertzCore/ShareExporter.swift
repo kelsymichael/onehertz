@@ -144,13 +144,54 @@ public enum ShareExporter {
         return masterFrames > 0 ? max(copy, 1) : 0
     }
 
+    /// One recording that goes into a copy: its master, and what to leave out of it.
+    public struct Source: Sendable, Equatable {
+        public var master: URL
+        public var away: TimeAway
+
+        public init(master: URL, away: TimeAway = .none) {
+            self.master = master
+            self.away = away
+        }
+    }
+
+    /// Frames in one copy at `speed` of several masters, each a count of frames and its time
+    /// away. The frame step runs across the joins, so the whole plays at one speed.
+    public static func frames(from clips: [(masterFrames: Int, away: TimeAway)], speed: Speed) -> Int {
+        let kept = clips.reduce(0) { $0 + $1.away.keptFrames(of: $1.masterFrames) }
+        let holds = clips.reduce(0) { total, clip in total + clip.away.marked.filter { $0.lowerBound < clip.masterFrames }.count }
+        let copy = speed.frames(from: kept) + holds * HoldFrame.frames
+        return clips.contains { $0.masterFrames > 0 } ? max(copy, 1) : 0
+    }
+
+    /// Two shapes are the same when a picture of one fills the other to within this part of
+    /// its width: the even sizes a copy is rounded to never differ by more.
+    static let sameShape = 0.01
+
+    static func isSameShape(_ a: (width: Int, height: Int), _ b: (width: Int, height: Int)) -> Bool {
+        guard a.width > 0, a.height > 0, b.width > 0, b.height > 0 else { return false }
+        let ratio = (Double(a.width) / Double(a.height)) / (Double(b.width) / Double(b.height))
+        return abs(ratio - 1) <= sameShape
+    }
+
     /// Fails if anything already exists at `output`, which must end in `.mp4`. `keepAll`
     /// keeps every frame whatever `away` says, and the copy says so.
     /// `progress` is called from another thread with the part done, 0 to 1, as it grows.
     public static func export(master: URL, to output: URL, preset: Preset = Preset(), away: TimeAway = .none,
                               keepAll: Bool = false,
                               progress: (@Sendable (Double) -> Void)? = nil) async throws -> Result {
-        let away = keepAll ? TimeAway.none : away
+        try await export(
+            sources: [Source(master: master, away: away)], to: output, preset: preset, keepAll: keepAll, progress: progress)
+    }
+
+    /// One copy of several recordings, in the order given, as one movie: a straight cut at
+    /// each join, one speed throughout (the frame step runs across the joins), each
+    /// recording's time away left out and marked as in a copy of it alone. The copy has the
+    /// first recording's shape; one of another shape is fitted inside it with black bars.
+    /// The masters are only read. Fails if anything already exists at `output`.
+    public static func export(sources: [Source], to output: URL, preset: Preset = Preset(), keepAll: Bool = false,
+                              progress: (@Sendable (Double) -> Void)? = nil) async throws -> Result {
+        guard !sources.isEmpty else { throw OneHertzError.invalidShareSettings("there is no recording to copy.") }
         guard Preset.heights.contains(preset.height) else {
             throw OneHertzError.invalidShareSettings("\(preset.height) is not a usable height. Use \(Preset.heights.lowerBound) to \(Preset.heights.upperBound).")
         }
@@ -164,34 +205,44 @@ public enum ShareExporter {
             throw OneHertzError.outputExists(output.path)
         }
 
-        let asset = AVURLAsset(url: master)
-        guard let track = try await asset.loadTracks(withMediaType: .video).first,
-              let format = try await track.load(.formatDescriptions).first
-        else { throw OneHertzError.noVideoTrack(master.path) }
-        let masterSize = CMVideoFormatDescriptionGetDimensions(format)
-        let size = size(masterWidth: Int(masterSize.width), masterHeight: Int(masterSize.height), height: preset.height)
-        let length = try await track.load(.timeRange).duration.seconds
+        struct Opened {
+            let master: URL
+            let asset: AVURLAsset
+            let track: AVAssetTrack
+            let size: (width: Int, height: Int)
+            let length: Double
+            let away: TimeAway
+        }
+        var opened: [Opened] = []
+        for source in sources {
+            let asset = AVURLAsset(url: source.master)
+            guard let track = try await asset.loadTracks(withMediaType: .video).first,
+                  let format = try await track.load(.formatDescriptions).first
+            else { throw OneHertzError.noVideoTrack(source.master.path) }
+            let dimensions = CMVideoFormatDescriptionGetDimensions(format)
+            opened.append(Opened(
+                master: source.master, asset: asset, track: track, size: (Int(dimensions.width), Int(dimensions.height)),
+                length: try await track.load(.timeRange).duration.seconds, away: keepAll ? .none : source.away))
+        }
+        let clips = opened
+        let size = size(masterWidth: clips[0].size.width, masterHeight: clips[0].size.height, height: preset.height)
+        // A recording of another shape is fitted inside the first one's, with bars. With one
+        // shape throughout the picture is stretched the last pixel to the copy's even size.
+        let fits = clips.contains { !isSameShape($0.size, clips[0].size) }
 
         return try await gate.run { try await withTaskExecutorPreference(BlockingExecutor.shared) {
             // Asked again: another copy may have taken the name while this one waited its turn.
             guard !FileManager.default.fileExists(atPath: output.path) else {
                 throw OneHertzError.outputExists(output.path)
             }
-            let reader = try AVAssetReader(asset: asset)
-            // Limited-range 4:2:0, which is what the copy stores. Handing the encoder the
-            // master's own full-range 4:4:4 buffers makes a full-range file that players
-            // show with crushed blacks.
-            let frames = AVAssetReaderTrackOutput(track: track, outputSettings: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-            ])
-            let provider = reader.outputProvider(for: frames)
-
-            let settings = settings(width: size.width, height: size.height, quality: preset.quality)
+            var settings = settings(width: size.width, height: size.height, quality: preset.quality)
+            if fits { settings[AVVideoScalingModeKey] = AVVideoScalingModeResizeAspect }
             let writer = try AVAssetWriter(outputURL: output, fileType: .mp4)
             let marker = AVMutableMetadataItem()
             marker.identifier = .commonIdentifierDescription
-            let masterFrames = Int(length.isFinite ? length.rounded() : 0)
-            marker.value = description(skippedFrames: keepAll ? nil : masterFrames - away.keptFrames(of: masterFrames)) as NSString
+            let lengths = clips.map { Int($0.length.isFinite ? $0.length.rounded() : 0) }
+            let left = zip(clips, lengths).reduce(0) { $0 + $1.1 - $1.0.away.keptFrames(of: $1.1) }
+            marker.value = description(skippedFrames: keepAll ? nil : left) as NSString
             writer.metadata = [marker]
             // An input made with settings the writer refuses raises an Objective-C exception,
             // so ask first. It has also raised between being asked and being used, so the
@@ -207,41 +258,17 @@ public enum ShareExporter {
             input.mediaTimeScale = scale
             let receiver = writer.inputPixelBufferReceiver(for: input, pixelBufferAttributes: nil)
 
-            do {
-                try reader.start()
-            } catch {
-                throw OneHertzError.readerFailed(error.localizedDescription)
-            }
-            // Nothing is written for a master without a frame: read one before the writer
-            // makes its file.
-            func nextFrame() async throws -> CVReadOnlyPixelBuffer? {
-                while let sample = try await provider.next() {
-                    if case .pixelBuffer(let pixels) = sample.content { return pixels }
-                }
-                return nil
-            }
-            let first: CVReadOnlyPixelBuffer?
-            do {
-                first = try await nextFrame()
-            } catch {
-                throw OneHertzError.readerFailed(error.localizedDescription)
-            }
-            guard var pixels = first else {
-                throw OneHertzError.readerFailed("\(reader.error?.localizedDescription ?? "\(master.path) holds no frames")")
-            }
-            do {
-                try writer.start()
-            } catch {
-                throw OneHertzError.writerFailed(error.localizedDescription)
-            }
-            writer.startSession(atSourceTime: .zero)
-
             let step = preset.speed.frameStep
-            // The master's timeline is real time and holds one frame a second.
-            let expected = max(1, length.isFinite ? length : 1)
-            var read = 0
+            // A master's timeline is real time and holds one frame a second.
+            let expected = max(1, clips.reduce(0.0) { $0 + ($1.length.isFinite ? $1.length : 0) })
+            var readInAll = 0
             var written: Int64 = 0
             var reported = -1
+            var kept = 0
+            var skipped = 0
+            var holds = 0
+            var isStarted = false
+            var last: CVReadOnlyPixelBuffer?
             func write(_ frame: CVReadOnlyPixelBuffer) async throws {
                 let time = CMTime(value: written * ticks, timescale: scale)
                 do {
@@ -259,59 +286,105 @@ public enum ShareExporter {
                 for _ in 0..<HoldFrame.frames { try await write(still) }
                 holds += 1
             }
-            let spans = away.spans
-            var span = 0
-            var kept = 0
-            var skipped = 0
-            var holds = 0
-            var previous: CVReadOnlyPixelBuffer?
-            // A gap at the very start is marked with the first frame after it.
-            var pendingHold: Int?
-            while true {
-                while span < spans.count, spans[span].upperBound <= read { span += 1 }
-                if span < spans.count, spans[span].contains(read) {
-                    let gap = spans[span]
-                    if read == gap.lowerBound, gap.count >= TimeAway.minimumFrames {
-                        if let previous {
-                            try await hold(previous, skipping: gap.count)
-                        } else {
-                            pendingHold = gap.count
+
+            for clip in clips {
+                let reader = try AVAssetReader(asset: clip.asset)
+                // Limited-range 4:2:0, which is what the copy stores. Handing the encoder the
+                // master's own full-range 4:4:4 buffers makes a full-range file that players
+                // show with crushed blacks.
+                let frames = AVAssetReaderTrackOutput(track: clip.track, outputSettings: [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                ])
+                let provider = reader.outputProvider(for: frames)
+                do {
+                    try reader.start()
+                } catch {
+                    throw OneHertzError.readerFailed(error.localizedDescription)
+                }
+                func nextFrame() async throws -> CVReadOnlyPixelBuffer? {
+                    while let sample = try await provider.next() {
+                        if case .pixelBuffer(let pixels) = sample.content { return pixels }
+                    }
+                    return nil
+                }
+                // Nothing is written for a master without a frame: read one before the writer
+                // makes its file.
+                let first: CVReadOnlyPixelBuffer?
+                do {
+                    first = try await nextFrame()
+                } catch {
+                    throw OneHertzError.readerFailed(
+                        isStarted ? "\(error.localizedDescription); an incomplete, unplayable copy was left at \(output.path)" : error.localizedDescription)
+                }
+                guard var pixels = first else {
+                    let why = reader.error?.localizedDescription ?? "\(clip.master.path) holds no frames"
+                    throw OneHertzError.readerFailed(isStarted ? "\(why); an incomplete, unplayable copy was left at \(output.path)" : why)
+                }
+                if !isStarted {
+                    do {
+                        try writer.start()
+                    } catch {
+                        throw OneHertzError.writerFailed(error.localizedDescription)
+                    }
+                    writer.startSession(atSourceTime: .zero)
+                    isStarted = true
+                }
+
+                let spans = clip.away.spans
+                var span = 0
+                var read = 0
+                var previous: CVReadOnlyPixelBuffer?
+                // A gap at the very start is marked with the first frame after it.
+                var pendingHold: Int?
+                while true {
+                    while span < spans.count, spans[span].upperBound <= read { span += 1 }
+                    if span < spans.count, spans[span].contains(read) {
+                        let gap = spans[span]
+                        if read == gap.lowerBound, gap.count >= TimeAway.minimumFrames {
+                            if let previous {
+                                try await hold(previous, skipping: gap.count)
+                            } else {
+                                pendingHold = gap.count
+                            }
+                        }
+                        skipped += 1
+                        previous = nil
+                    } else {
+                        if let frames = pendingHold {
+                            try await hold(pixels, skipping: frames)
+                            pendingHold = nil
+                        }
+                        if kept % step == 0 { try await write(pixels) }
+                        kept += 1
+                        previous = pixels
+                    }
+                    read += 1
+                    readInAll += 1
+                    if let progress {
+                        let percent = min(99, Int(Double(readInAll) / expected * 100))
+                        if percent > reported {
+                            reported = percent
+                            progress(Double(percent) / 100)
                         }
                     }
-                    skipped += 1
-                    previous = nil
-                } else {
-                    if let frames = pendingHold {
-                        try await hold(pixels, skipping: frames)
-                        pendingHold = nil
+                    let next: CVReadOnlyPixelBuffer?
+                    do {
+                        next = try await nextFrame()
+                    } catch {
+                        throw OneHertzError.readerFailed("\(error.localizedDescription); an incomplete, unplayable copy was left at \(output.path)")
                     }
-                    if kept % step == 0 { try await write(pixels) }
-                    kept += 1
-                    previous = pixels
+                    guard let next else { break }
+                    pixels = next
                 }
-                read += 1
-                if let progress {
-                    let percent = min(99, Int(Double(read) / expected * 100))
-                    if percent > reported {
-                        reported = percent
-                        progress(Double(percent) / 100)
-                    }
+                guard reader.status == .completed else {
+                    throw OneHertzError.readerFailed("\(reader.error?.localizedDescription ?? "status \(reader.status.rawValue)"); an incomplete, unplayable copy was left at \(output.path)")
                 }
-                let next: CVReadOnlyPixelBuffer?
-                do {
-                    next = try await nextFrame()
-                } catch {
-                    throw OneHertzError.readerFailed("\(error.localizedDescription); an incomplete, unplayable copy was left at \(output.path)")
-                }
-                guard let next else { break }
-                pixels = next
+                // Everything was away: the recording's part of the copy is the hold alone.
+                if let frames = pendingHold { try await hold(pixels, skipping: frames) }
+                last = pixels
             }
-            guard reader.status == .completed else {
-                throw OneHertzError.readerFailed("\(reader.error?.localizedDescription ?? "status \(reader.status.rawValue)"); an incomplete, unplayable copy was left at \(output.path)")
-            }
-            // Everything was away: the copy is the hold alone.
-            if let frames = pendingHold { try await hold(pixels, skipping: frames) }
-            if written == 0 { try await write(pixels) }
+            // Everything was cut without a mark: the copy still has a frame.
+            if written == 0, let last { try await write(last) }
 
             receiver.finish()
             writer.endSession(atSourceTime: CMTime(value: written * ticks, timescale: scale))
@@ -319,7 +392,7 @@ public enum ShareExporter {
             guard writer.status == .completed else { throw incomplete(writer, output) }
             progress?(1)
             let bytes = (try? FileManager.default.attributesOfItem(atPath: output.path)[.size] as? Int) ?? 0
-            return Result(frames: Int(written), masterFrames: read, skippedFrames: skipped, holds: holds,
+            return Result(frames: Int(written), masterFrames: readInAll, skippedFrames: skipped, holds: holds,
                           seconds: Double(written) / Double(framesPerSecond),
                           width: size.width, height: size.height, bytes: bytes)
         } }

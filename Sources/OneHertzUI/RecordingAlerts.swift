@@ -22,6 +22,10 @@ package protocol RecordingAlerts: AnyObject {
     /// Schedules the stop alarm `seconds` from now, in place of one already waiting.
     func armStopAlarm(after seconds: TimeInterval, started: Date)
     func disarmStopAlarm()
+    /// Schedules the reminders that a recording is still paused (`PauseReminder.delays`
+    /// from now), in place of any already waiting.
+    func armPauseReminders(pausedAt: Date)
+    func disarmPauseReminders()
     /// Tells the person now.
     func announce(title: String, body: String)
 }
@@ -72,7 +76,50 @@ package struct RecordingWatch: Equatable, Sendable {
     }
 }
 
+/// The reminders that a recording is still paused: a forgotten pause loses the same hours
+/// as a recording that stopped by itself. Scheduled with macOS when the pause begins and
+/// taken back at Resume and Stop. A fixed few, not a repeat without end: if the app is
+/// killed while paused, nothing is left to take a repeating one back.
+package enum PauseReminder {
+    /// Seconds after the pause began: 10 minutes, half an hour, an hour.
+    package static let delays: [TimeInterval] = [600, 1800, 3600]
+    package static let title = "OneHertz is still paused"
+    package static func body(pausedAt: Date) -> String {
+        "Paused since \(pausedAt.formatted(date: .omitted, time: .shortened)). Nothing is being recorded. Open OneHertz to resume or stop."
+    }
+}
+
+/// How long a recording has recorded, leaving its pauses out. Plain values, so it can be tested.
+package struct PauseClock: Equatable, Sendable {
+    private var paused: TimeInterval = 0
+    private var pausedAt: Date?
+
+    package init() {}
+
+    package var isPaused: Bool { pausedAt != nil }
+
+    package mutating func pause(at now: Date) {
+        if pausedAt == nil { pausedAt = now }
+    }
+
+    package mutating func resume(at now: Date) {
+        guard let pausedAt else { return }
+        paused += max(0, now.timeIntervalSince(pausedAt))
+        self.pausedAt = nil
+    }
+
+    /// Seconds recorded from `start` to `now`: the time between, less every pause, the one
+    /// still going included.
+    package func recorded(since start: Date, at now: Date) -> TimeInterval {
+        let open = pausedAt.map { max(0, now.timeIntervalSince($0)) } ?? 0
+        return max(0, now.timeIntervalSince(start) - paused - open)
+    }
+}
+
 package enum RecordingAlertText {
+    /// Why a paused recording was closed instead of going on.
+    package static func couldNotResume(_ why: String) -> String { "it could not go on after the pause (\(why))" }
+
     package static let stoppedTitle = "OneHertz stopped recording"
     package static func alarmBody(started: Date) -> String {
         "The recording started at \(started.formatted(date: .omitted, time: .shortened)) is no longer saving frames. Open OneHertz to start a new one."
@@ -121,6 +168,8 @@ package final class NoAlerts: RecordingAlerts {
     package func isAllowed(asking: Bool) async -> Bool { true }
     package func armStopAlarm(after seconds: TimeInterval, started: Date) {}
     package func disarmStopAlarm() {}
+    package func armPauseReminders(pausedAt: Date) {}
+    package func disarmPauseReminders() {}
     package func announce(title: String, body: String) {}
 }
 
@@ -128,6 +177,7 @@ package final class NoAlerts: RecordingAlerts {
 @MainActor
 package final class SystemAlerts: NSObject, RecordingAlerts, UNUserNotificationCenterDelegate {
     static let alarmID = "onehertz.stop-alarm"
+    static let reminderIDs = PauseReminder.delays.indices.map { "onehertz.pause-reminder.\($0)" }
 
     package static var isAvailable: Bool {
         Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
@@ -139,7 +189,7 @@ package final class SystemAlerts: NSObject, RecordingAlerts, UNUserNotificationC
         super.init()
         center.delegate = self
         // An alarm left by a run that ended badly has been delivered or is stale.
-        center.removePendingNotificationRequests(withIdentifiers: [Self.alarmID])
+        center.removePendingNotificationRequests(withIdentifiers: [Self.alarmID] + Self.reminderIDs)
     }
 
     package func isAllowed(asking: Bool) async -> Bool {
@@ -164,6 +214,19 @@ package final class SystemAlerts: NSObject, RecordingAlerts, UNUserNotificationC
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, seconds), repeats: false)
         // The same identifier: this takes the place of the alarm already waiting.
         center.add(UNNotificationRequest(identifier: Self.alarmID, content: content, trigger: trigger))
+    }
+
+    package func armPauseReminders(pausedAt: Date) {
+        let content = Self.content(title: PauseReminder.title, body: PauseReminder.body(pausedAt: pausedAt))
+        // The same identifiers: these take the place of reminders already waiting.
+        for (id, delay) in zip(Self.reminderIDs, PauseReminder.delays) {
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
+            center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
+        }
+    }
+
+    package func disarmPauseReminders() {
+        center.removePendingNotificationRequests(withIdentifiers: Self.reminderIDs)
     }
 
     package func disarmStopAlarm() {

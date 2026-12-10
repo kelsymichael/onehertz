@@ -20,6 +20,9 @@ struct LiveWorkspaceSidebar: View {
     let showsPreferences: Bool
     let actions: MenuActions
     let setShowsPreferences: (Bool) -> Void
+    /// The app the clips are filtered by, and how an app's row sets the filter.
+    var filteredApp: String? = nil
+    var setFilter: ((String) -> Void)? = nil
 
     /// Whether this window is on screen (shown, not fully covered, not closed). While it is
     /// not, the live values are not read, so the once-a-second writes redraw nothing here.
@@ -31,7 +34,7 @@ struct LiveWorkspaceSidebar: View {
         SidebarFrame(
             state: state, update: update, settings: settings, stats: stats, apps: apps, calendar: calendar,
             totalBytes: totalBytes, showsPreferences: showsPreferences, actions: actions,
-            setShowsPreferences: setShowsPreferences
+            setShowsPreferences: setShowsPreferences, filteredApp: filteredApp, setFilter: setFilter
         ) {
             PreviewCard(state: shown, image: now.map(\.preview) ?? preview, speed: settings.playSpeed)
         }
@@ -53,12 +56,15 @@ struct WorkspaceSidebar: View {
     let showsPreferences: Bool
     let actions: MenuActions
     let setShowsPreferences: (Bool) -> Void
+    /// The app the clips are filtered by, and how an app's row sets the filter.
+    var filteredApp: String? = nil
+    var setFilter: ((String) -> Void)? = nil
 
     var body: some View {
         SidebarFrame(
             state: state, update: update, settings: settings, stats: stats, apps: apps, calendar: calendar,
             totalBytes: totalBytes, showsPreferences: showsPreferences, actions: actions,
-            setShowsPreferences: setShowsPreferences
+            setShowsPreferences: setShowsPreferences, filteredApp: filteredApp, setFilter: setFilter
         ) {
             PreviewCard(state: state, image: preview, speed: settings.playSpeed)
         }
@@ -70,19 +76,20 @@ struct WorkspaceSidebar: View {
     /// What a person reads in the sidebar, in order.
     static func labels(
         state: CaptureState, update: UpdateState?, settings: MenuSettings, stats: UsageStats, apps: [SessionContext.App]?,
-        calendar: Calendar, totalBytes: Int, preview: Bool, showsPreferences: Bool
+        calendar: Calendar, totalBytes: Int, preview: Bool, showsPreferences: Bool, filteredApp: String? = nil
     ) -> [String] {
         if showsPreferences { return PreferencesPane.labels(update: update, settings: settings, bindsShortcuts: false) }
         var lines = ["header: OneHertz \(state.status); button: Preferences (help: \(preferencesHelp))"]
         lines += PreviewCard.labels(state: state, speed: settings.playSpeed, hasImage: preview)
         lines.append("button: \(state.recordTitle) (⌘R)\(state.canToggle ? "" : " (dimmed)"); help: \(state.recordHelp)")
+        lines += PauseButton.labels(state: state)
         if state.choosesDisplay {
             lines.append("display picker (help: \(CaptureState.displayHelp)):")
             lines += state.displays.map { "  \($0.id == state.display?.id ? "✓" : " ") \($0.name)" }
         } else if let display = state.display {
             lines.append("display: \(display.name)")
         }
-        lines += OverviewDetails.sidebarLabels(stats: stats, apps: apps, calendar: calendar)
+        lines += OverviewDetails.sidebarLabels(stats: stats, apps: apps, calendar: calendar, filters: true, filteredApp: filteredApp)
         if let update, update.status.isWorthShowing { lines += update.labels }
         lines.append("footer: \(WorkspaceText.footer(speed: settings.playSpeed, bytes: totalBytes)); button: Quit (help: \(quitHelp))")
         return lines
@@ -102,6 +109,9 @@ private struct SidebarFrame<Preview: View>: View {
     let showsPreferences: Bool
     let actions: MenuActions
     let setShowsPreferences: (Bool) -> Void
+    /// The app the clips are filtered by, and how an app's row sets the filter.
+    var filteredApp: String? = nil
+    var setFilter: ((String) -> Void)? = nil
     @ViewBuilder let preview: Preview
 
     var body: some View {
@@ -114,17 +124,23 @@ private struct SidebarFrame<Preview: View>: View {
                     VStack(alignment: .leading, spacing: 12) {
                         header
                         preview
-                        Button(state.recordTitle) { actions.toggleRecording() }
-                            .buttonStyle(RecordButtonStyle(isRecording: state.isRecording))
-                            .disabled(!state.canToggle)
-                            .help(state.recordHelp)
+                        HStack(spacing: 8) {
+                            Button(state.recordTitle) { actions.toggleRecording() }
+                                .buttonStyle(RecordButtonStyle(isRecording: state.isRecording))
+                                .disabled(!state.canToggle)
+                                .help(state.recordHelp)
+                            if state.offersPause { PauseButton(state: state, height: 36, action: actions.togglePause) }
+                        }
                         DisplayButton(state: state, choose: actions.chooseDisplay)
                     }
                     .padding(.horizontal, 14)
                     .padding(.top, 12)
                     ScrollView {
-                        OverviewDetails(stats: stats, apps: apps, calendar: calendar, style: .sidebar)
-                            .equatable()
+                        OverviewDetails(
+                            stats: stats, apps: apps, calendar: calendar, style: .sidebar, filteredApp: filteredApp,
+                            setFilter: setFilter
+                        )
+                        .equatable()
                             .padding(.horizontal, 14)
                             .padding(.vertical, 14)
                             .onAppear { actions.wantOverview() }
@@ -199,7 +215,7 @@ private struct SidebarFrame<Preview: View>: View {
     private var dotColor: Color {
         switch state.phase {
         case .ready: .green
-        case .starting, .saving: .orange
+        case .starting, .saving, .paused: .orange
         case .recording: .red
         }
     }

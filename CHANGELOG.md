@@ -6,6 +6,37 @@ the source but not yet in a download are listed under Unreleased.
 
 ## Unreleased
 
+## 0.9.0 (alpha), 2026-12-09
+
+- **A day's clips as one video.** In the window, each day's heading has "Export as One
+  Video": it makes one share video of the clips under it, in the order they were
+  recorded, at your chosen speed, and shows it in Finder. The video is a new file in
+  `Movies/onehertz/Sessions`; the clips stay as they are. With a filter on, it takes the
+  clips the filter leaves. Clips from a display of another shape are fitted in with
+  black bars.
+- **Pick the clips yourself.** ⌘-click adds a clip to the selection or takes it out, and
+  ⇧-click selects every clip from the last one you clicked to this one. With two or more
+  selected, the inspector and the bar under the clips show how many and how long, the
+  clips in the order the video will play them, and one "Export as One Video". It works
+  across days and in a list sorted by length or size. Escape clears the selection.
+- **Pause a recording and go on in the same clip.** While recording, a Pause button sits
+  beside Stop Capture, in the window and under the menu-bar item. Paused, nothing is
+  captured and the clock stands still; Resume goes on in the same clip, so one sitting
+  with breaks is one clip instead of several. The menu-bar item turns orange while paused.
+  If you forget a paused recording, OneHertz reminds you after 10 minutes, half an hour
+  and an hour.
+- **Click an app to see its clips.** In the window, each app under "Apps in front" is now
+  a button: click it and the clips are filtered to the ones that used that app; click it
+  again, press Escape or use Clear Filter to see every clip. Typing an app's name in the
+  filter finds the same clips.
+- **A clip now counts every app you really used in it**, not only the one in front the
+  longest: any app in front for a minute or more, and always the clip's top app, so a
+  short clip still has one. The filter used to find only the clips an app led.
+- **The window's panels follow its width.** Make the window narrower and the inspector,
+  then the sidebar, step out of the way; make it wider and the ones you left open come
+  back. A panel you closed stays closed. Opening a panel in a window too narrow for it
+  makes the window wider, as a Finder window does.
+
 ## 0.8.0 (alpha), 2026-12-09
 
 - **Fixed: OneHertz could quit in the middle of a recording.** Drawing the time in the

@@ -3,8 +3,8 @@ import OneHertzCore
 import SwiftUI
 
 /// The centre column: a notice when there is one, the "CLIPS" header, then the clips under
-/// their day headings, as a grid or a list. A click selects, a double-click plays, a click on
-/// the empty space clears the selection. Brief clips fold into one row a day, except while
+/// their day headings, as a grid or a list. A click selects, a ⌘-click or ⇧-click selects
+/// several, a double-click plays, a click on the empty space clears the selection. Brief clips fold into one row a day, except while
 /// searching (the sections handed in already reflect that).
 struct WorkspaceClipsPane: View {
     let notice: RecorderModel.Notice?
@@ -33,6 +33,8 @@ struct WorkspaceClipsPane: View {
     var speed: ShareExporter.Speed = .x60
     /// Who is playing in the window: one movie at a time, shared with the inspector.
     var playing: PlaybackFocus?
+    /// The one video being made of several clips, if any.
+    var session: SessionExport?
 
     static let noMatchTitle = "No clips match"
     static let noMatchText = "Nothing here has all of those words. Clear the search field to see every clip."
@@ -93,10 +95,18 @@ struct WorkspaceClipsPane: View {
         LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(sections) { section in
                 let isUnfolded = section.day.map(unfolded.contains) ?? false
-                SectionHeading(section: section)
-                    .padding(.horizontal, Self.sidePadding - 2)
-                    .padding(.top, section.title == nil ? 0 : 6)
-                    .padding(.bottom, section.title == nil ? 0 : 4)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    SectionHeading(section: section)
+                    Spacer(minLength: 0)
+                    // A day's clips as one video: all the clips under the heading, folded ones too.
+                    let together = section.day == nil ? [] : SessionText.recordings(section.clips)
+                    if !together.isEmpty {
+                        SessionButton(recordings: together, speed: speed, session: session, make: actions.makeSession)
+                    }
+                }
+                .padding(.horizontal, Self.sidePadding - 2)
+                .padding(.top, section.title == nil ? 0 : 6)
+                .padding(.bottom, section.title == nil ? 0 : 4)
                 let clips = section.shown(unfolded: isUnfolded)
                 if layout == .grid {
                     LazyVGrid(
@@ -160,7 +170,7 @@ struct WorkspaceClipsPane: View {
 
     static func labels(
         sections: [ClipSection], isLibraryEmpty: Bool, query: String, layout: ClipLayout, notice: RecorderModel.Notice?,
-        selected: Recording.ID?, speed: ShareExporter.Speed = .x60
+        selected: Set<Recording.ID> = [], speed: ShareExporter.Speed = .x60, session: SessionExport? = nil
     ) -> [String] {
         var lines: [String] = []
         if let notice { lines.append("notice: \(notice.text)") }
@@ -168,11 +178,19 @@ struct WorkspaceClipsPane: View {
         if sections.isEmpty {
             return lines + (isLibraryEmpty ? ClipsPane.emptyLabels : ["empty: \(noMatchTitle) for \"\(query)\" / \(noMatchText) / button: \(clearFilterTitle)"])
         }
-        lines.append("layout: \(layout.rawValue); click selects, double-click plays, click on empty space clears; hover or selected: round play button (grid)")
+        lines.append("layout: \(layout.rawValue); click selects, ⌘-click adds or removes, ⇧-click selects a range, double-click plays, click on empty space clears; hover or selected: round play button (grid)")
         for section in sections {
             if let title = section.title { lines.append("day: \(title) · \(section.total ?? "")") }
+            let together = section.day == nil ? [] : SessionText.recordings(section.clips)
+            if !together.isEmpty {
+                if let session, session.recordings == Set(together.map(\.id)) {
+                    lines.append("  \(SessionText.progress(session.fraction))")
+                } else {
+                    lines.append("  button: \(SessionText.title)\(session == nil ? "" : " (dimmed)") (help: \(session == nil ? SessionText.help(count: together.count, speed: speed) : SessionText.busyHelp))")
+                }
+            }
             for clip in section.shown(unfolded: false) {
-                let isSelected = clip.recording.id == selected
+                let isSelected = selected.contains(clip.recording.id)
                 lines.append("clip: \(clip.headline)\(isSelected ? " [selected]" : "")")
                 if layout == .grid {
                     lines.append("  \(clip.recordedLength.map { "\($0) · " } ?? "")\(WorkspaceClipText.infoLabel(clip))")

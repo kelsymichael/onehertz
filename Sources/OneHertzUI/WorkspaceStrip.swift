@@ -13,6 +13,9 @@ struct WorkspaceStrip: View {
     let calendar: Calendar
     let settings: MenuSettings
     let actions: MenuActions
+    /// The app the clips are filtered by, and how an app's row in the popover sets the filter.
+    var filteredApp: String? = nil
+    var setFilter: ((String) -> Void)? = nil
 
     @State private var showsDetails = false
 
@@ -42,7 +45,9 @@ struct WorkspaceStrip: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     DisplayButton(state: state, choose: actions.chooseDisplay)
-                    OverviewDetails(stats: stats, apps: apps, calendar: calendar, style: .sidebar)
+                    OverviewDetails(
+                        stats: stats, apps: apps, calendar: calendar, style: .sidebar, filteredApp: filteredApp,
+                        setFilter: setFilter)
                 }
                 .padding(14)
                 .onAppear { actions.wantOverview() }
@@ -59,6 +64,7 @@ struct WorkspaceStrip: View {
                 .fixedSize()
                 .disabled(!state.canToggle)
                 .help(state.recordHelp)
+            if state.offersPause { PauseButton(state: state, height: 28, isCompact: true, action: actions.togglePause) }
             HStack(spacing: 5) {
                 Text(Self.displayName(state))
                     .font(.paneFont(11.5, .medium))
@@ -68,7 +74,7 @@ struct WorkspaceStrip: View {
                 Group {
                     if let status = Self.statusText(state) {
                         Text("·").opacity(0.5)
-                        Text(status).foregroundStyle(state.isRecording ? Color.red : .secondary)
+                        Text(status).foregroundStyle(state.isPaused ? Color.orange : state.isRecording ? Color.red : .secondary)
                     }
                     Text("·").opacity(0.5)
                     Text(Self.todayText(stats))
@@ -118,12 +124,13 @@ struct WorkspaceStrip: View {
 
     static func labels(state: CaptureState, stats: UsageStats, settings: MenuSettings) -> [String] {
         var lines = [
-            "button: \(state.recordTitle) (⌘R)\(state.canToggle ? "" : " (dimmed)"); help: \(state.recordHelp)",
-            "display: \(displayName(state))",
+            "button: \(state.recordTitle) (⌘R)\(state.canToggle ? "" : " (dimmed)"); help: \(state.recordHelp)"
         ]
+        lines += PauseButton.labels(state: state)
+        lines.append("display: \(displayName(state))")
         if let status = statusText(state) { lines.append("state: \(status)") }
         lines.append("today: \(todayText(stats))")
-        lines.append("button: \(detailsTitle) (help: \(detailsHelp); opens a popover: display picker, overview)")
+        lines.append("button: \(detailsTitle) (help: \(detailsHelp); opens a popover: display picker, overview; an app's row filters the clips)")
         return lines
     }
 }

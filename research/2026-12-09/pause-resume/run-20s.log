@@ -1,0 +1,26 @@
+   0.79  stream A started in 0.792930006980896 s; 5120x2880 HEVC_Main44410_AutoLevel
+   0.79  stream A first frame 0.7931119203567505 s after asking
+   0.98  frame 0 appended=true file 0
+   1.98  frame 1 appended=true file 0
+   3.01  frame 2 appended=true file 849304
+   4.02  frame 3 appended=true file 856350
+   5.02  frame 4 appended=true file 859794
+   6.03  frame 5 appended=true file 863710
+   7.04  frame 6 appended=true file 867100
+   8.04  frame 7 appended=true file 870404
+   9.17  PAUSE: stream A stopped in 0.10999393463134766 s; file 873188; A delivered 17
+  30.14  pause over; file 873188; A delivered 17 (unchanged = nothing captured)
+  30.37  RESUME: stream B started in 0.23879492282867432 s; 5120x2880
+  30.37  stream B first frame 0.23889100551605225 s after asking
+  30.38  frame 8 appended=true file 873188
+  31.38  frame 9 appended=true file 876189
+  32.39  frame 10 appended=true file 902907
+  33.41  frame 11 appended=true file 923386
+  34.42  frame 12 appended=true file 927068
+  35.47  frame 13 appended=true file 930078
+  36.48  frame 14 appended=true file 932877
+  37.49  frame 15 appended=true file 936210
+  38.58  finished; frames 16; file 944987; A stopped-with-error: Failed during stream due to application connection being interrupted; B: no
+  38.60  inspect: 16 frames, duration 16.0 s, keyframes 1, sample bytes 942110, reader status 2
+  38.60  inspect: times 0.000 1.000 2.000 3.000 4.000 5.000 6.000 7.000 8.000 9.000 10.000 11.000 12.000 13.000 14.000 15.000
+  38.60  inspect: spacing min 1.0 max 1.0

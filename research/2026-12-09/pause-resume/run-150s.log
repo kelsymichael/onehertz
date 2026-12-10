@@ -1,0 +1,26 @@
+   0.73  stream A started in 0.728024959564209 s; 5120x2880 HEVC_Main44410_AutoLevel
+   0.73  stream A first frame 0.7282649278640747 s after asking
+   0.83  frame 0 appended=true file 0
+   1.84  frame 1 appended=true file 0
+   2.85  frame 2 appended=true file 867776
+   3.86  frame 3 appended=true file 874375
+   4.90  frame 4 appended=true file 883237
+   5.91  frame 5 appended=true file 886725
+   6.92  frame 6 appended=true file 889683
+   7.93  frame 7 appended=true file 892372
+   8.97  PAUSE: stream A stopped in 0.03763008117675781 s; file 894739; A delivered 17
+ 168.36  pause over; file 894739; A delivered 17 (unchanged = nothing captured)
+ 168.39  RESUME: stream B started in 0.031527042388916016 s; 5120x2880
+ 168.41  stream B first frame 0.05296802520751953 s after asking
+ 168.41  frame 8 appended=true file 894739
+ 169.42  frame 9 appended=true file 897695
+ 170.43  frame 10 appended=true file 1203514
+ 171.44  frame 11 appended=true file 1220737
+ 172.46  frame 12 appended=true file 1226211
+ 173.48  frame 13 appended=true file 1460484
+ 174.53  frame 14 appended=true file 1486446
+ 175.56  frame 15 appended=true file 1595932
+ 176.67  finished; frames 16; file 1912510; A stopped-with-error: no; B: no
+ 176.68  inspect: 16 frames, duration 16.0 s, keyframes 1, sample bytes 1909633, reader status 2
+ 176.68  inspect: times 0.000 1.000 2.000 3.000 4.000 5.000 6.000 7.000 8.000 9.000 10.000 11.000 12.000 13.000 14.000 15.000
+ 176.68  inspect: spacing min 1.0 max 1.0

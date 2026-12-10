@@ -6,6 +6,7 @@ enum Command {
     static let usage = """
     Usage:
       hz record [--out FOLDER] [--seconds N] [--quality 0-1] [--no-cursor] [--no-context]
+                [--pause-at N [--pause-for N]]
                 [--no-titles]
           Record the main display, one full-resolution frame per second, until Ctrl-C.
           --no-titles leaves the front window's title out of context.jsonl.
@@ -20,6 +21,12 @@ enum Command {
           It leaves out time away (2 minutes or more with no input and nothing happening
           on screen, and locked time) and holds a marked frame where each gap was;
           --keep-away keeps every frame.
+      hz session <FOLDER> <FOLDER>... [--speed 60|120|240|480] [--height 1080] [--quality 0-1]
+                [--out FILE.mp4]
+          Make one share copy of several recordings, in the order given: a straight cut at
+          each join, one speed throughout, each recording's time away left out. The copy
+          has the first recording's shape; another shape is fitted in with black bars.
+          Default file: ~/Movies/onehertz/Sessions/session-<first folder>-….mp4
       hz recover <FOLDER>
           For a recording that was not closed (the app quit, or the Mac lost power): count
           the frames that reached master.mov and write the missing summary.json, so the
@@ -39,6 +46,9 @@ enum Command {
             case "export":
                 arguments.removeFirst()
                 try await export(arguments)
+            case "session":
+                arguments.removeFirst()
+                try await session(arguments)
             case "recover":
                 arguments.removeFirst()
                 try await recover(arguments)
@@ -62,6 +72,8 @@ enum Command {
         var options = ScreenRecorder.Options()
         var out: String?
         var seconds: Double?
+        var pauseAt: Double?
+        var pauseFor = 10.0
         var parser = Arguments(arguments)
         while let argument = parser.next() {
             switch argument {
@@ -74,6 +86,12 @@ enum Command {
             case "--quality":
                 guard let value = Double(try parser.value(for: argument)), (0...1).contains(value) else { throw UsageError("--quality needs a number from 0 to 1.") }
                 options.quality = value
+            case "--pause-at":
+                guard let value = Double(try parser.value(for: argument)), value >= 1 else { throw UsageError("--pause-at needs a number of seconds, 1 or more.") }
+                pauseAt = value
+            case "--pause-for":
+                guard let value = Double(try parser.value(for: argument)), value >= 1 else { throw UsageError("--pause-for needs a number of seconds, 1 or more.") }
+                pauseFor = value
             case "--no-cursor": options.showsCursor = false
             case "--no-context": options.recordsContext = false
             case "--no-titles": options.logsWindowTitles = false
@@ -109,6 +127,21 @@ enum Command {
                 stop.yield("finished")
             }
         }
+        if let pauseAt {
+            // A check of pausing: stop capturing for a while, then go on in the same movie.
+            Task {
+                do {
+                    try await Task.sleep(for: .seconds(pauseAt), clock: .suspending)
+                    try await recorder.pause()
+                    print("Paused at \(recorder.progress().frames) frames for \(String(format: "%g", pauseFor)) s.")
+                    try await Task.sleep(for: .seconds(pauseFor), clock: .suspending)
+                    try await recorder.resume()
+                    print("Resumed.")
+                } catch {
+                    stop.yield("interrupted: \(error.localizedDescription)")
+                }
+            }
+        }
         var reason = "stopped"
         for await event in stops {
             reason = event
@@ -141,6 +174,68 @@ enum Command {
         let summary = try await Recovery.close(folder)
         print("Recovered \(summary.frames) frames (\(Int(summary.seconds)) s) of \(folder.master.path)")
         print("→ \(folder.summary.path)")
+    }
+
+    // MARK: session
+
+    static func session(_ arguments: [String]) async throws {
+        var folders: [String] = []
+        var out: String?
+        var preset = ShareExporter.Preset()
+        var parser = Arguments(arguments)
+        while let argument = parser.next() {
+            switch argument {
+            case "--speed":
+                guard let value = Int(try parser.value(for: argument)), let speed = ShareExporter.Speed(rawValue: value) else {
+                    throw UsageError("--speed needs 60, 120, 240 or 480.")
+                }
+                preset.speed = speed
+            case "--height":
+                let heights = ShareExporter.Preset.heights
+                guard let value = Int(try parser.value(for: argument)), heights.contains(value) else {
+                    throw UsageError("--height needs a whole number from \(heights.lowerBound) to \(heights.upperBound).")
+                }
+                preset.height = value
+            case "--quality":
+                guard let value = Double(try parser.value(for: argument)), (0...1).contains(value) else { throw UsageError("--quality needs a number from 0 to 1.") }
+                preset.quality = value
+            case "--out": out = try parser.path(for: argument)
+            case _ where argument.hasPrefix("--"): throw UsageError("Unknown option \(argument).")
+            case "": throw UsageError("A recording's folder is an empty path.")
+            default: folders.append(argument)
+            }
+        }
+        guard folders.count >= 2 else { throw UsageError("Give two or more recording folders, in the order they should play.") }
+        let sessions = folders.map { SessionFolder(url: URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL) }
+        var sources: [ShareExporter.Source] = []
+        for folder in sessions {
+            sources.append(ShareExporter.Source(master: folder.master, away: try await TimeAway.measure(folder: folder)))
+        }
+        let output: URL
+        if let out {
+            output = URL(fileURLWithPath: out).standardizedFileURL
+        } else {
+            let folder = RecordingLibrary.sessionsFolder()
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            output = RecordingLibrary.newSessionURL(
+                in: folder, first: sessions[0].url.lastPathComponent, clips: sessions.count, speed: preset.speed, height: preset.height)
+        }
+        let started = ContinuousClock.now
+        let watched = isatty(STDERR_FILENO) == 1
+        let result = try await ShareExporter.export(sources: sources, to: output, preset: preset) { fraction in
+            guard watched else { return }
+            try? FileHandle.standardError.write(contentsOf: Data("\r\(Int(fraction * 100))%".utf8))
+        }
+        if watched { try? FileHandle.standardError.write(contentsOf: Data("\r    \r".utf8)) }
+        if result.skippedFrames > 0 {
+            print("Left out \(RecordingLibrary.lengthLabel(seconds: Double(result.skippedFrames))) away "
+                + "(\(result.skippedFrames) frames, \(result.holds) marked \(result.holds == 1 ? "gap" : "gaps")).")
+        }
+        let took = (ContinuousClock.now - started).formatted(.units(allowed: [.seconds, .milliseconds], width: .narrow))
+        print("\(sessions.count) recordings, \(result.masterFrames) frames → \(result.frames) at \(preset.speed.rawValue)×, "
+            + "\(String(format: "%.1f", result.seconds)) s at \(ShareExporter.framesPerSecond) fps, "
+            + "\(result.width)×\(result.height), \(String(format: "%.1f", Double(result.bytes) / 1_000_000)) MB, in \(took)")
+        print("→ \(output.path)")
     }
 
     // MARK: export

@@ -25,10 +25,11 @@ import Testing
         #expect(labels.contains("[Largest First]") && labels.contains("shows: Largest"))
     }
 
-    @Test func theWindowIsAsNarrowAsItsColumns() {
+    @Test func theWindowGoesDownToItsCentreColumnWhateverIsWanted() {
+        #expect(WorkspacePanel.minimumWidth == WorkspaceMetrics.centreMinimumWidth)
         let all = WorkspaceMetrics.sidebarWidth + WorkspaceMetrics.centreMinimumWidth + WorkspaceMetrics.inspectorWidth
-        #expect(panel().minimumWidth == all)
-        #expect(panel(layout: WorkspaceLayout(showsSidebar: false, showsInspector: false)).minimumWidth == WorkspaceMetrics.centreMinimumWidth)
-        #expect(panel(layout: WorkspaceLayout(showsInspector: false)).minimumWidth == all - WorkspaceMetrics.inspectorWidth)
+        #expect(WorkspaceLayout().fittingWidth == all)
+        #expect(WorkspaceLayout(showsSidebar: false, showsInspector: false).fittingWidth == WorkspaceMetrics.centreMinimumWidth)
+        #expect(WorkspaceLayout(showsInspector: false).fittingWidth == all - WorkspaceMetrics.inspectorWidth)
     }
 }

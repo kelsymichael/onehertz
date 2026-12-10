@@ -14,11 +14,19 @@ struct OverviewDetails: View, Equatable {
     let apps: [SessionContext.App]?
     let calendar: Calendar
     let style: Style
+    /// The app the clips are filtered by, when the filter is exactly one listed app's name:
+    /// its row is marked. A value, so it is compared.
+    var filteredApp: String? = nil
+    /// Sets the clips' filter: with it the app rows are buttons. Not compared (only whether
+    /// there is one), so it must not depend on anything but where it writes: a row works
+    /// out the new filter itself, from `filteredApp`.
+    var setFilter: ((String) -> Void)? = nil
 
     /// Equal values draw the same, which lets `.equatable()` skip the redraw a recording
     /// causes every second in the views around this one.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.stats == rhs.stats && lhs.apps == rhs.apps && lhs.calendar == rhs.calendar && lhs.style == rhs.style
+            && lhs.filteredApp == rhs.filteredApp && (lhs.setFilter == nil) == (rhs.setFilter == nil)
     }
 
     static let activityTitle = "Activity (\(UsageStats.dayCount) days)"
@@ -129,7 +137,7 @@ struct OverviewDetails: View, Equatable {
             }
             VStack(alignment: .leading, spacing: 8) {
                 chartTitle(Self.appsTitle, note: nil)
-                OverviewApps(apps: apps, style: .sidebar)
+                OverviewApps(apps: apps, style: .sidebar, filteredApp: filteredApp, setFilter: setFilter)
             }
         }
     }
@@ -175,7 +183,10 @@ struct OverviewDetails: View, Equatable {
     }
 
     /// What a person reads in the sidebar's overview, in order. App names only.
-    static func sidebarLabels(stats: UsageStats, apps: [SessionContext.App]?, calendar: Calendar) -> [String] {
+    /// With `filters`, the app rows are buttons, and the one the clips are filtered by is marked.
+    static func sidebarLabels(
+        stats: UsageStats, apps: [SessionContext.App]?, calendar: Calendar, filters: Bool = false, filteredApp: String? = nil
+    ) -> [String] {
         var lines = ["overview: \(daysLogged(stats))"]
         lines.append("  " + OverviewStrip.figures(stats).map { "\($0.title) \($0.value)" }.joined(separator: "; "))
         lines.append("  \(activityTitle): \(activityNote(stats))")
@@ -184,6 +195,12 @@ struct OverviewDetails: View, Equatable {
         lines.append("  \(timeOfDayTitle): \(peakText(stats)) (\(axis.joined(separator: " ")))")
         if let apps {
             lines.append("  \(appsTitle): " + (apps.isEmpty ? OverviewStrip.noApps : apps.prefix(OverviewStrip.appCount).map { "\($0.name) \(UsageStats.duration(Double($0.seconds)))" }.joined(separator: ", ")))
+            if filters {
+                lines += apps.prefix(OverviewStrip.appCount).map { app in
+                    let isFiltered = app.name == filteredApp
+                    return "    button: \(app.name)\(isFiltered ? " [filtering]" : "") (help: \(OverviewApps.help(app.name, isFiltered: isFiltered)))"
+                }
+            }
         } else {
             lines.append("  \(appsTitle): \(OverviewStrip.readingApps)")
         }
@@ -198,6 +215,13 @@ struct OverviewApps: View {
 
     let apps: [SessionContext.App]?
     let style: Style
+    var filteredApp: String? = nil
+    var setFilter: ((String) -> Void)? = nil
+
+    /// What a click on an app's row does.
+    static func help(_ name: String, isFiltered: Bool) -> String {
+        isFiltered ? "Show every clip again" : "Show only the clips that used \(name)"
+    }
 
     var body: some View {
         if let apps {
@@ -209,7 +233,20 @@ struct OverviewApps: View {
                     ForEach(Array(apps.prefix(OverviewStrip.appCount).enumerated()), id: \.offset) { _, app in
                         switch style {
                         case .panel: panelRow(app, most: most)
-                        case .sidebar: sidebarRow(app, most: most)
+                        case .sidebar:
+                            if let setFilter {
+                                let isFiltered = app.name == filteredApp
+                                Button {
+                                    setFilter(isFiltered ? "" : app.name)
+                                } label: {
+                                    sidebarRow(app, most: most, isFiltered: isFiltered).contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .help(Self.help(app.name, isFiltered: isFiltered))
+                                .accessibilityAddTraits(isFiltered ? .isSelected : [])
+                            } else {
+                                sidebarRow(app, most: most)
+                            }
                         }
                     }
                 }
@@ -239,13 +276,20 @@ struct OverviewApps: View {
         .font(.callout)
     }
 
-    private func sidebarRow(_ app: SessionContext.App, most: Double) -> some View {
+    private func sidebarRow(_ app: SessionContext.App, most: Double, isFiltered: Bool = false) -> some View {
         VStack(spacing: 4.5) {
             HStack(spacing: 8) {
                 Text(app.name)
-                    .font(.paneFont(11.5, .medium))
+                    .font(.paneFont(11.5, isFiltered ? .semibold : .medium))
+                    .foregroundStyle(isFiltered ? Color.accentColor : Color.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                if isFiltered {
+                    Image(systemName: "line.3.horizontal.decrease.circle.fill")
+                        .font(.paneFont(10.5))
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityHidden(true)
+                }
                 Spacer(minLength: 4)
                 Text(UsageStats.duration(Double(app.seconds)))
                     .font(.paneFont(10.5))
@@ -258,12 +302,17 @@ struct OverviewApps: View {
                 ZStack(alignment: .leading) {
                     Capsule().fill(Palette.well)
                     Capsule()
-                        .fill(Palette.length.opacity(0.75))
+                        .fill(isFiltered ? Color.accentColor : Palette.length.opacity(0.75))
                         .frame(width: max(6, room.size.width * Double(app.seconds) / max(1, most)))
                 }
             }
             .frame(height: 6)
         }
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isFiltered ? Palette.hover : .clear)
+                .padding(.horizontal, -6)
+                .padding(.vertical, -4))
         .accessibilityElement(children: .combine)
     }
 }

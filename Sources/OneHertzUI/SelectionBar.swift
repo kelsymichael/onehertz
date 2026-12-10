@@ -83,9 +83,9 @@ struct SelectionBar: View {
             }
             .frame(idealWidth: arrangement.showsMetadata ? Self.titleIdealWithMetadata : Self.titleIdeal, maxWidth: 320, alignment: .leading)
             Spacer(minLength: 0)
-            speedControl(menu: arrangement.speedIsMenu)
+            BarSpeedControl(speed: speed, set: actions.setPlaySpeed, menu: arrangement.speedIsMenu)
             exportButton(icon: arrangement.exportIsIcon)
-            inspectButton(icon: arrangement.inspectIsIcon)
+            BarInspectButton(icon: arrangement.inspectIsIcon, action: inspect)
             HStack(spacing: 4) {
                 iconButton("play", help: Self.playHelp, disabled: !clip.canPlay) { actions.play(clip.recording, clip.primary) }
                 iconButton("folder", help: Clip.revealHelp, disabled: false) { actions.reveal(clip.recording) }
@@ -97,65 +97,6 @@ struct SelectionBar: View {
             .fixedSize()
         }
         .padding(.horizontal, 16)
-    }
-
-    private var speedBinding: Binding<ShareExporter.Speed> { Binding(get: { speed }, set: { actions.setPlaySpeed($0) }) }
-
-    @ViewBuilder private func speedControl(menu: Bool) -> some View {
-        if menu {
-            Menu {
-                Picker(MenuSettings.speedTitle, selection: speedBinding) {
-                    ForEach(ShareExporter.Speed.allCases, id: \.self) { Text(WorkspaceText.speedName($0)).tag($0) }
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-            } label: {
-                HStack(spacing: 4) {
-                    Text(WorkspaceText.speedName(speed)).font(.paneFont(11.5, .medium).monospacedDigit())
-                    Image(systemName: "chevron.up.chevron.down").font(.paneFont(9, .semibold))
-                }
-                .foregroundStyle(.primary.opacity(0.8))
-                .padding(.horizontal, 10)
-                .frame(height: 30)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.well))
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help(MenuSettings.speedTitle)
-            .accessibilityLabel(MenuSettings.speedTitle)
-        } else {
-            Picker(MenuSettings.speedTitle, selection: speedBinding) {
-                ForEach(ShareExporter.Speed.allCases, id: \.self) { Text(WorkspaceText.speedName($0)).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            // Its own width, never a fixed one: the segments draw past a frame that is too
-            // narrow for them and run under the button beside it.
-            .fixedSize()
-            .help(MenuSettings.speedTitle)
-        }
-    }
-
-    @ViewBuilder private func inspectButton(icon: Bool) -> some View {
-        Button(action: inspect) {
-            HStack(spacing: 4) {
-                if !icon { Text(Self.inspectTitle) }
-                Image(systemName: icon ? "sidebar.right" : "chevron.right").font(.paneFont(icon ? 12 : 9, .semibold))
-            }
-            .font(.paneFont(11.5, .medium))
-            .lineLimit(1)
-            .foregroundStyle(.primary.opacity(0.8))
-            .padding(.horizontal, icon ? 0 : 10)
-            .frame(width: icon ? 30 : nil, height: 30)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.well))
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .fixedSize()
-        }
-        .buttonStyle(.plain)
-        .help(Self.inspectHelp)
-        .accessibilityLabel(Self.inspectTitle)
     }
 
     private var thumbnail: some View {
@@ -249,3 +190,75 @@ struct SelectionBar: View {
     }
 }
 
+/// The bar's speed control: the segments, or one menu where they do not fit. It sets the one
+/// global share speed, for one clip and for several.
+struct BarSpeedControl: View {
+    let speed: ShareExporter.Speed
+    let set: @MainActor (ShareExporter.Speed) -> Void
+    let menu: Bool
+
+    private var speedBinding: Binding<ShareExporter.Speed> { Binding(get: { speed }, set: { set($0) }) }
+
+    @ViewBuilder var body: some View {
+        if menu {
+            Menu {
+                Picker(MenuSettings.speedTitle, selection: speedBinding) {
+                    ForEach(ShareExporter.Speed.allCases, id: \.self) { Text(WorkspaceText.speedName($0)).tag($0) }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } label: {
+                HStack(spacing: 4) {
+                    Text(WorkspaceText.speedName(speed)).font(.paneFont(11.5, .medium).monospacedDigit())
+                    Image(systemName: "chevron.up.chevron.down").font(.paneFont(9, .semibold))
+                }
+                .foregroundStyle(.primary.opacity(0.8))
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.well))
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help(MenuSettings.speedTitle)
+            .accessibilityLabel(MenuSettings.speedTitle)
+        } else {
+            Picker(MenuSettings.speedTitle, selection: speedBinding) {
+                ForEach(ShareExporter.Speed.allCases, id: \.self) { Text(WorkspaceText.speedName($0)).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            // Its own width, never a fixed one: the segments draw past a frame that is too
+            // narrow for them and run under the button beside it.
+            .fixedSize()
+            .help(MenuSettings.speedTitle)
+        }
+    }
+}
+
+/// "Inspect": shows the inspector. An icon where the word does not fit.
+struct BarInspectButton: View {
+    let icon: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if !icon { Text(SelectionBar.inspectTitle) }
+                Image(systemName: icon ? "sidebar.right" : "chevron.right").font(.paneFont(icon ? 12 : 9, .semibold))
+            }
+            .font(.paneFont(11.5, .medium))
+            .lineLimit(1)
+            .foregroundStyle(.primary.opacity(0.8))
+            .padding(.horizontal, icon ? 0 : 10)
+            .frame(width: icon ? 30 : nil, height: 30)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.well))
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .fixedSize()
+        }
+        .buttonStyle(.plain)
+        .help(SelectionBar.inspectHelp)
+        .accessibilityLabel(SelectionBar.inspectTitle)
+    }
+}

@@ -173,6 +173,13 @@ enum Snapshots {
             exporting: { $0.id == making ? (kind: .share(speed: .x120, height: 1080), fraction: 0.4) : nil },
             update: UpdateState(status: .available(version: "0.6.0")),
             settings: MenuSettings(playSpeed: .x120, loginItem: .off, checksAutomatically: false), now: liveNow)))
+        // Paused: the same recording, capture stopped, the clock standing still.
+        var paused = recording
+        paused.phase = .paused
+        scenes.append(panelScene("panel-paused", MenuPanel(
+            capture: paused, recordings: [live] + list.prefix(5), details: details,
+            primary: .share(speed: .x120, height: 1080), update: UpdateState(status: .upToDate),
+            settings: MenuSettings(playSpeed: .x120, loginItem: .off, checksAutomatically: false), now: liveNow)))
         scenes.append(panelScene("panel-recording-list", MenuPanel(
             capture: recording, preview: preview, recordings: [live] + list.prefix(5), details: withLive,
             primary: .share(speed: .x120, height: 1080),
@@ -205,6 +212,7 @@ enum Snapshots {
             MenuBarBadge(dot: .starting, text: "0:00", spoken: "OneHertz, starting"),
             MenuBarBadge(dot: .recording, text: "0:04", spoken: "OneHertz, recording, 0:04"),
             MenuBarBadge(dot: .recording, text: "12:34", spoken: "OneHertz, recording, 12:34"),
+            MenuBarBadge(dot: .paused, text: "12:34", spoken: "OneHertz, paused at 12:34"),
             MenuBarBadge(dot: .recording, text: "1:02:03", spoken: "OneHertz, recording, 1:02:03"),
             MenuBarBadge(dot: .attention, text: MenuBarBadge.readyText, spoken: "OneHertz, needs attention"),
             MenuBarBadge(dot: .update, text: MenuBarBadge.readyText, spoken: "OneHertz, update ready"),
@@ -233,12 +241,15 @@ enum Snapshots {
             settings: MenuSettings = workspaceSettings, initial: WorkspacePanel.Initial = WorkspacePanel.Initial(selected: list[1].id),
             notice: RecorderModel.Notice? = nil, preview: CGImage? = nil, now: Date = today,
             width: CGFloat = WorkspaceMetrics.defaultWidth, height: CGFloat = WorkspaceMetrics.defaultHeight,
-            exporting: @escaping (Recording) -> (kind: RecordingLibrary.Copy.Kind, fraction: Double)? = { _ in nil }
+            exporting: @escaping (Recording) -> (kind: RecordingLibrary.Copy.Kind, fraction: Double)? = { _ in nil },
+            apps: [SessionContext.App]? = nil, session: SessionExport? = nil
         ) {
+            var initial = initial
+            initial.width = width
             let workspace = WorkspacePanel(
                 capture: capture, preview: preview, notice: notice, recordings: recordings, details: details,
                 exporting: exporting, update: UpdateState(status: .upToDate),
-                settings: settings, layout: layout, initial: initial, now: now)
+                settings: settings, layout: layout, initial: initial, apps: apps, session: session, now: now)
             scenes.append(Scene(
                 name: name,
                 view: AnyView(workspace.frame(width: width, height: height)),
@@ -252,11 +263,30 @@ enum Snapshots {
         workspaceScene("workspace-none-bar", layout: WorkspaceLayout(showsInspector: false), initial: WorkspacePanel.Initial())
         workspaceScene("workspace-filter", initial: WorkspacePanel.Initial(selected: list[1].id, query: "figma"))
         workspaceScene("workspace-filter-none", initial: WorkspacePanel.Initial(query: "zzz"))
+        // A click on Figma in "Apps in front": its row marked, and every clip that used Figma,
+        // the ones another app led included.
+        workspaceScene("workspace-app-filter", initial: WorkspacePanel.Initial(query: "Figma"), apps: apps)
+        workspaceScene(
+            "workspace-app-filter-strip", layout: WorkspaceLayout(showsSidebar: false, showsInspector: false),
+            initial: WorkspacePanel.Initial(query: "Figma"), apps: apps)
         workspaceScene(
             "workspace-recording", capture: recording, recordings: [live] + list.prefix(5), details: withLive,
             settings: MenuSettings(playSpeed: .x120, loginItem: .off, checksAutomatically: false),
             initial: WorkspacePanel.Initial(selected: live.id), preview: preview, now: liveNow,
             exporting: { $0.id == making ? (kind: .share(speed: .x120, height: 1080), fraction: 0.4) : nil })
+        workspaceScene(
+            "workspace-paused", capture: paused, recordings: [live] + list.prefix(5), initial: WorkspacePanel.Initial(selected: live.id),
+            now: liveNow)
+        workspaceScene(
+            "workspace-paused-strip", layout: WorkspaceLayout(showsSidebar: false, showsInspector: false), capture: paused,
+            recordings: [live] + list.prefix(5), initial: WorkspacePanel.Initial(selected: live.id), now: liveNow)
+        // One video being made of a day's clips: its heading says how far it has got, and the
+        // other days' buttons wait.
+        let newestDay = Calendar.current.startOfDay(for: list[0].created ?? today)
+        let together = list.filter { $0.created.map { Calendar.current.startOfDay(for: $0) == newestDay } ?? false }
+        workspaceScene(
+            "workspace-session", initial: WorkspacePanel.Initial(),
+            session: SessionExport(recordings: Set(together.map(\.id)), fraction: 0.4))
         workspaceScene("workspace-preferences", initial: WorkspacePanel.Initial(selected: list[1].id, showsPreferences: true))
         workspaceScene(
             "workspace-empty", capture: first, recordings: [], initial: WorkspacePanel.Initial(),
@@ -266,6 +296,22 @@ enum Snapshots {
         var listSettings = workspaceSettings
         listSettings.layout = .list
         workspaceScene("workspace-list", settings: listSettings, initial: WorkspacePanel.Initial(selected: list[1].id, hovered: list[2].id))
+
+        // Several clips selected by hand: the inspector's summary and "Export as One Video",
+        // the bar that stands in for it (at the smallest window too), a selection with a
+        // recording in progress (left out), and the video being made.
+        let several = WorkspacePanel.Initial(selectedSeveral: [list[1].id, list[2].id, list[4].id])
+        workspaceScene("workspace-several", initial: several)
+        workspaceScene("workspace-several-bar", layout: WorkspaceLayout(showsSidebar: true, showsInspector: false), initial: several)
+        workspaceScene(
+            "workspace-several-min", layout: WorkspaceLayout(showsSidebar: false, showsInspector: false), initial: several,
+            width: WorkspaceMetrics.centreMinimumWidth, height: 600)
+        workspaceScene(
+            "workspace-several-live", capture: recording, recordings: [live] + list.prefix(5), details: withLive,
+            initial: WorkspacePanel.Initial(selectedSeveral: [live.id, list[1].id, list[2].id]), preview: preview, now: liveNow)
+        workspaceScene(
+            "workspace-several-making", initial: several,
+            session: SessionExport(recordings: [list[1].id, list[2].id, list[4].id], fraction: 0.4))
 
         // The window at awkward widths, a clip selected, 600 pt tall: no sidebar and no
         // inspector (toolbar, strip and bar all at their narrowest at the minimum), the
@@ -279,7 +325,11 @@ enum Snapshots {
         let barMinimum = WorkspaceMetrics.sidebarWidth + minimum
         workspaceScene("workspace-bar-min", layout: barOnly, width: barMinimum, height: 600)
         workspaceScene("workspace-bar-900", layout: barOnly, width: 900, height: 600)
-        workspaceScene("workspace-all-min", width: WorkspaceMetrics.minimumWidth, height: 600)
+        workspaceScene("workspace-all-min", width: WorkspaceMetrics.everyColumnWidth, height: 600)
+        // Every column wanted in a window with no room for them: one point under each
+        // breakpoint, the inspector gives way to the bar, then the sidebar to the strip.
+        workspaceScene("workspace-fit-bar", width: WorkspaceMetrics.everyColumnWidth - 1, height: 600)
+        workspaceScene("workspace-fit-strip", width: barMinimum - 1, height: 600)
         return scenes
     }
 
@@ -332,7 +382,11 @@ enum Snapshots {
         var table: [Recording.ID: ClipDetails] = [:]
         for (index, recording) in recordings.enumerated() {
             let context = contexts[index % contexts.count]
-            table[recording.id] = ClipDetails(picture: context == nil ? nil : madeUpPicture(seed: index), context: context)
+            // The apps a clip used: the one that led it and, for every third, Figma as well.
+            let lead = context.flatMap { $0.components(separatedBy: " · ").first }
+            let used = (lead.map { [$0] } ?? []) + (index % 3 == 0 && lead != nil && lead != "Figma" ? ["Figma"] : [])
+            table[recording.id] = ClipDetails(
+                picture: context == nil ? nil : madeUpPicture(seed: index), context: context, apps: used)
         }
         return { table[$0.id] ?? ClipDetails() }
     }

@@ -1,0 +1,15 @@
+   0.71  stream A started in 0.7117530107498169 s; 5120x2880 HEVC_Main44410_AutoLevel
+   0.71  stream A first frame 0.7119189500808716 s after asking
+   0.80  frame 0 appended=true file 0
+   1.81  frame 1 appended=true file 0
+   2.81  frame 2 appended=true file 849815
+   3.82  frame 3 appended=true file 856393
+   4.88  frame 4 appended=true file 860661
+   5.88  frame 5 appended=true file 864399
+   6.89  frame 6 appended=true file 867769
+   7.89  frame 7 appended=true file 870873
+   8.95  PAUSE: stream A stopped in 0.045783042907714844 s; file 874067; A delivered 17
+  19.43  killing self mid-pause; file 874067
+   0.10  inspect: 6 frames, duration 6.0 s, keyframes 1, sample bytes 869668, reader status 2
+   0.10  inspect: times 0.000 1.000 2.000 3.000 4.000 5.000
+   0.10  inspect: spacing min 1.0 max 1.0

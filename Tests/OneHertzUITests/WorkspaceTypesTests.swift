@@ -47,6 +47,103 @@ import Testing
         #expect(selection.id == nil)
     }
 
+    @Test func aCommandClickAddsOrRemovesAndAShiftClickSelectsARangeInTheOrderShown() {
+        let clips = ["a", "b", "c", "d", "e"].map { clip($0) }
+        let shown = clips.map(\.recording.id)
+        func names(_ selection: WorkspaceSelection) -> [String] { selection.clips(in: clips).map(\.recording.name) }
+        #expect(WorkspaceSelection.Click.kind(command: false, shift: false) == .only)
+        #expect(WorkspaceSelection.Click.kind(command: true, shift: false) == .toggle)
+        #expect(WorkspaceSelection.Click.kind(command: false, shift: true) == .range)
+        // ⌘ wins when both are held.
+        #expect(WorkspaceSelection.Click.kind(command: true, shift: true) == .toggle)
+
+        var selection = WorkspaceSelection()
+        selection.click(clips[1].recording, .only, in: shown)
+        #expect(names(selection) == ["b"] && selection.id == clips[1].recording.id)
+        // ⌘-click adds; with several there is no one clip.
+        selection.click(clips[3].recording, .toggle, in: shown)
+        #expect(names(selection) == ["b", "d"] && selection.id == nil && selection.clip(in: clips) == nil)
+        #expect(selection.isSelected(clips[3].recording) && !selection.isSelected(clips[2].recording))
+        // ⌘-click on a selected clip takes it out, and one clip left is a single selection again.
+        selection.click(clips[1].recording, .toggle, in: shown)
+        #expect(names(selection) == ["d"] && selection.clip(in: clips)?.recording.name == "d")
+        // A plain click replaces whatever was selected.
+        selection.click(clips[0].recording, .toggle, in: shown)
+        selection.click(clips[4].recording, .only, in: shown)
+        #expect(names(selection) == ["e"])
+        // ⇧-click: from the last clicked clip to this one, upwards or downwards, and a
+        // second ⇧-click moves the far end, not the start.
+        selection.click(clips[2].recording, .range, in: shown)
+        #expect(names(selection) == ["c", "d", "e"])
+        selection.click(clips[3].recording, .range, in: shown)
+        #expect(names(selection) == ["d", "e"])
+        selection.click(clips[1].recording, .only, in: shown)
+        selection.click(clips[3].recording, .range, in: shown)
+        #expect(names(selection) == ["b", "c", "d"])
+        // The range follows the order shown, whatever it is.
+        selection.click(clips[0].recording, .only, in: shown)
+        selection.click(clips[1].recording, .range, in: Array(shown.reversed()))
+        #expect(names(selection) == ["a", "b"])
+        // With nothing clicked before, or the start no longer shown, ⇧-click selects the one clip.
+        var fresh = WorkspaceSelection()
+        fresh.click(clips[2].recording, .range, in: shown)
+        #expect(names(fresh) == ["c"])
+        fresh.click(clips[4].recording, .range, in: [clips[4].recording.id])
+        #expect(names(fresh) == ["e"])
+    }
+
+    @Test func aSeveralSelectionLetsGoOnlyOfTheClipsNoLongerShown() {
+        let clips = ["a", "b", "c"].map { clip($0) }
+        var selection = WorkspaceSelection(ids: clips.map(\.recording.id))
+        #expect(selection.clips(in: clips).count == 3 && selection.id == nil)
+        let unchanged = selection.clearIfMissing(from: clips)
+        #expect(!unchanged)
+        let dropped = selection.clearIfMissing(from: [clips[0], clips[1]])
+        #expect(dropped && selection.clips(in: clips).map(\.recording.name) == ["a", "b"])
+        // The range's start went with its clip: the next ⇧-click selects one clip.
+        selection.click(clips[0].recording, .range, in: clips.map(\.recording.id))
+        #expect(selection.id == clips[0].recording.id)
+        selection.click(clips[1].recording, .toggle, in: [])
+        selection.clear()
+        #expect(selection == .none && selection.clips(in: clips).isEmpty)
+    }
+
+    @Test func severalClipsSayWhatGoesIntoOneVideoAndWhatIsLeftOut() {
+        // Shown newest first; the video plays oldest first.
+        let late = clip("late", context: "Notes · Draft", frames: 1800, day: 3)
+        let early = clip("early", context: "Browser · Example page", frames: 2400, day: 1)
+        let open = clip("open", frames: nil, day: 2)
+        let live = Clip(recording: recording("live", day: 4, frames: nil, live: true), details: ClipDetails())
+
+        let all = SeveralClips([late, early])
+        #expect(all.title == "2 clips" && all.summary == "2 clips · 1 h 10 min" && all.note == SeveralClips.orderNote)
+        #expect(all.usable.map(\.recording.name) == ["early", "late"] && all.leftOut.isEmpty)
+        #expect(all.recordings.map(\.name) == ["early", "late"] && all.canExport)
+        #expect(all.estimatedOutput(speed: .x60) == "~1 min 10 sec MP4" && all.estimatedOutput(speed: .x120) == "~35 sec MP4")
+        #expect(all.buttonTitle(session: nil) == SessionText.title && !all.isDisabled(session: nil))
+        #expect(all.help(speed: .x120, session: nil) == SessionText.help(count: 2, speed: .x120))
+
+        // Its own video in flight: the progress, and nothing to press. Another: dimmed.
+        let mine = SessionExport(recordings: Set(all.recordings.map(\.id)), fraction: 0.4)
+        #expect(all.isMaking(mine) && all.buttonTitle(session: mine) == "Making one video… 40%" && all.isDisabled(session: mine))
+        let other = SessionExport(recordings: ["/made-up/x", "/made-up/y"])
+        #expect(!all.isMaking(other) && all.buttonTitle(session: other) == SessionText.title && all.isDisabled(session: other))
+        #expect(all.help(speed: .x60, session: other) == SessionText.busyHelp)
+
+        // A recording in progress and one with nothing to read stay selected and are left out.
+        let mixed = SeveralClips([live, late, open, early])
+        #expect(mixed.clips.count == 4 && mixed.summary == "4 clips · 2 can be exported" && mixed.note == SeveralClips.leftOutNote)
+        #expect(mixed.usable.map(\.recording.name) == ["early", "late"] && mixed.leftOut.map(\.recording.name) == ["live", "open"])
+        #expect(mixed.recordings.map(\.name) == ["early", "late"])
+        #expect(SeveralClips.leftOutReason(live) == "Recording now" && SeveralClips.leftOutReason(open) == "Nothing to read")
+
+        // Under two usable clips there is no video to make.
+        let few = SeveralClips([live, late])
+        #expect(few.summary == "2 clips · 1 can be exported" && few.note == SeveralClips.tooFewNote)
+        #expect(!few.canExport && few.recordings.isEmpty && few.isDisabled(session: nil) && few.estimatedOutput(speed: .x60) == "—")
+        #expect(few.help(speed: .x60, session: nil) == SeveralClips.tooFewNote)
+    }
+
     // MARK: Search
 
     @Test func searchNeedsEveryWordInAnyCaseOverWhatAPersonReads() {
@@ -101,7 +198,92 @@ import Testing
         #expect(layout.showsStrip)
         layout.showsInspector = false
         #expect(layout.showsSelectionBar(hasSelection: true) && !layout.showsSelectionBar(hasSelection: false))
-        #expect(WorkspaceMetrics.minimumWidth == WorkspaceMetrics.sidebarWidth + WorkspaceMetrics.centreMinimumWidth + WorkspaceMetrics.inspectorWidth)
+        #expect(WorkspaceMetrics.everyColumnWidth == WorkspaceMetrics.sidebarWidth + WorkspaceMetrics.centreMinimumWidth + WorkspaceMetrics.inspectorWidth)
+    }
+
+    // MARK: Fitting the wanted columns to the window's width
+
+    private static let all = WorkspaceLayout()
+    private static let sidebarOnly = WorkspaceLayout(showsSidebar: true, showsInspector: false)
+    private static let inspectorOnly = WorkspaceLayout(showsSidebar: false, showsInspector: true)
+    private static let neither = WorkspaceLayout(showsSidebar: false, showsInspector: false)
+
+    @Test func aNarrowingWindowDropsTheInspectorThenTheSidebar() {
+        let both = WorkspaceMetrics.everyColumnWidth, sidebar = Self.sidebarOnly.fittingWidth
+        #expect(Self.all.fitted(to: both) == Self.all)
+        #expect(Self.all.fitted(to: both - 1) == Self.sidebarOnly)
+        #expect(Self.all.fitted(to: sidebar) == Self.sidebarOnly)
+        #expect(Self.all.fitted(to: sidebar - 1) == Self.neither)
+        // Wanted alone, the inspector holds down to its own width beside the centre.
+        #expect(Self.inspectorOnly.fitted(to: Self.inspectorOnly.fittingWidth) == Self.inspectorOnly)
+        #expect(Self.inspectorOnly.fitted(to: Self.inspectorOnly.fittingWidth - 1) == Self.neither)
+    }
+
+    @Test func aWideningWindowBringsBackOnlyWhatThePersonLeftOpen() {
+        // The wanted layout is never changed by a width, so widening restores it exactly...
+        for wanted in [Self.all, Self.sidebarOnly, Self.inspectorOnly, Self.neither] {
+            #expect(wanted.fitted(to: 4000) == wanted)
+            // ...and no width shows a column the person closed.
+            for width in stride(from: CGFloat(400), through: 1400, by: 1) {
+                let shown = wanted.fitted(to: width)
+                #expect(wanted.showsSidebar || !shown.showsSidebar)
+                #expect(wanted.showsInspector || !shown.showsInspector)
+                // The centre column is never squeezed under its minimum.
+                #expect(shown.fittingWidth <= max(width, WorkspaceMetrics.centreMinimumWidth))
+            }
+        }
+    }
+
+    @Test func aWidthAndItsStepFitTheSame() {
+        #expect(WorkspaceLayout.breakpoints == WorkspaceLayout.breakpoints.sorted())
+        #expect(WorkspaceLayout.step(for: .infinity) == WorkspaceMetrics.everyColumnWidth)
+        for wanted in [Self.all, Self.sidebarOnly, Self.inspectorOnly, Self.neither] {
+            for width in stride(from: CGFloat(400), through: 1400, by: 1) {
+                #expect(wanted.fitted(to: WorkspaceLayout.step(for: width)) == wanted.fitted(to: width), "\(width)")
+            }
+        }
+    }
+
+    @Test func openingAPanelAsksForAWindowWideEnoughToShowIt() {
+        #expect(Self.all.fitted(to: WorkspaceLayout.widthToShowSidebar).showsSidebar)
+        // With the sidebar wanted too, the inspector needs room for both: it gives way first.
+        for wanted in [Self.all, Self.sidebarOnly, Self.inspectorOnly, Self.neither] {
+            var opened = wanted
+            opened.showsInspector = true
+            #expect(opened.fitted(to: wanted.widthToShowInspector).showsInspector)
+            #expect(!opened.fitted(to: wanted.widthToShowInspector - 1).showsInspector)
+        }
+    }
+
+    @Test func aWindowGrowsLikeAFinderWindow() {
+        let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let frame = CGRect(x: 100, y: 100, width: 600, height: 700)
+        // Wide enough already: left alone.
+        #expect(WindowReach.frame(frame, contentWidth: 600, widenedTo: 600, on: screen) == nil)
+        // The left edge stays and the right edge moves out.
+        #expect(WindowReach.frame(frame, contentWidth: 600, widenedTo: 998, on: screen) == CGRect(x: 100, y: 100, width: 998, height: 700))
+        // Near the screen's right edge the window moves left to stay on it.
+        let right = CGRect(x: 800, y: 100, width: 600, height: 700)
+        #expect(WindowReach.frame(right, contentWidth: 600, widenedTo: 998, on: screen) == CGRect(x: 442, y: 100, width: 998, height: 700))
+        // Never wider than the screen.
+        let small = CGRect(x: 0, y: 0, width: 900, height: 600)
+        #expect(WindowReach.frame(frame, contentWidth: 600, widenedTo: 998, on: small)?.width == 900)
+    }
+
+    @Test func thePanelDrawsTheWantedColumnsThatFit() {
+        func sections(_ width: CGFloat?, _ wanted: WorkspaceLayout = WorkspaceLayout()) -> [String] {
+            let panel = WorkspacePanel(
+                capture: CaptureState(phase: .ready), recordings: [], update: nil, settings: MenuSettings(), layout: wanted,
+                initial: .init(width: width))
+            return panel.labels.filter { $0.hasPrefix("== ") }
+        }
+        #expect(sections(nil).contains("== sidebar") && sections(nil).contains("== inspector"))
+        let bar = sections(WorkspaceMetrics.everyColumnWidth - 1)
+        #expect(bar.contains("== sidebar") && !bar.contains("== inspector"))
+        let strip = sections(Self.sidebarOnly.fittingWidth - 1)
+        #expect(strip.contains("== strip") && !strip.contains("== inspector"))
+        // Closed by the person: closed at any width.
+        #expect(sections(4000, Self.neither).contains("== strip") && !sections(4000, Self.neither).contains("== inspector"))
     }
 
     // MARK: Words
@@ -160,5 +342,66 @@ import Testing
         #expect(ClipPlayback.choose(from: [], speed: .x60) == nil)
         #expect(ClipPlayback.none.url == nil && !ClipPlayback.none.canPlay)
         #expect(ClipPlayback(url: URL(fileURLWithPath: "/made-up/share.mp4"), kind: .standard).canPlay)
+    }
+
+    // MARK: The app filter
+
+    @Test func aSearchFindsEveryClipThatUsedAnAppNotOnlyTheOnesItLed() {
+        let clips = [
+            Clip(recording: recording("a"), details: ClipDetails(context: "Notes · Draft", apps: ["Notes", "Browser"])),
+            Clip(recording: recording("b"), details: ClipDetails(context: "Browser · Example page", apps: ["Browser"])),
+            Clip(recording: recording("c"), details: ClipDetails(context: "Editor · main.swift", apps: ["Editor"])),
+            // Its context is not read yet: no app, no match.
+            Clip(recording: recording("d")),
+        ]
+        func names(_ query: String) -> [String] { WorkspaceSearch.filter(clips, query: query).map(\.recording.name) }
+        #expect(names("Browser") == ["a", "b"])
+        #expect(names("browser") == ["a", "b"] && names("browser draft") == ["a"])
+        #expect(names("Editor") == ["c"])
+        #expect(WorkspaceSearch.haystack(clips[0]).contains("browser"))
+    }
+
+    @Test func aClickOnAnAppSetsTheFilterAndASecondClickClearsIt() {
+        #expect(WorkspaceSearch.toggled("", app: "Browser") == "Browser")
+        #expect(WorkspaceSearch.toggled("draft", app: "Browser") == "Browser")
+        #expect(WorkspaceSearch.toggled("Browser", app: "Browser") == "")
+        // Typed by hand, in any case, with space around it: the same filter.
+        #expect(WorkspaceSearch.toggled("  browser ", app: "Browser") == "")
+        // Another app's row replaces the filter; more words than the name are not that filter.
+        #expect(WorkspaceSearch.toggled("Browser", app: "Notes") == "Notes")
+        #expect(WorkspaceSearch.toggled("Browser draft", app: "Browser") == "Browser")
+        #expect(WorkspaceSearch.isFilter("made-up editor", app: "Made-up  Editor"))
+        #expect(!WorkspaceSearch.isFilter("", app: "") && !WorkspaceSearch.isFilter("x", app: " "))
+    }
+
+    @Test func theFilteredAppIsOneTheOverviewLists() {
+        let apps = [SessionContext.App(name: "Notes", seconds: 900), SessionContext.App(name: "Browser", seconds: 300)]
+        #expect(WorkspaceSearch.filteredApp("browser", among: apps) == "Browser")
+        #expect(WorkspaceSearch.filteredApp("Notes", among: apps) == "Notes")
+        #expect(WorkspaceSearch.filteredApp("note", among: apps) == nil)
+        #expect(WorkspaceSearch.filteredApp("", among: apps) == nil)
+        #expect(WorkspaceSearch.filteredApp("Notes", among: nil) == nil)
+    }
+
+    @Test func thePanelFiltersByAnAppAndMarksItsRow() {
+        let recordings = [recording("a"), recording("b"), recording("c")]
+        let used = ["a": ["Notes", "Browser"], "b": ["Browser"], "c": ["Editor"]]
+        let apps = [SessionContext.App(name: "Browser", seconds: 900), SessionContext.App(name: "Notes", seconds: 300)]
+        func panel(_ query: String) -> WorkspacePanel {
+            WorkspacePanel(
+                capture: CaptureState(phase: .ready), recordings: recordings,
+                details: { ClipDetails(context: "\(used[$0.name]?.first ?? "") · A window", apps: used[$0.name] ?? []) },
+                update: nil, settings: MenuSettings(), initial: WorkspacePanel.Initial(query: query), apps: apps)
+        }
+        let filtered = panel("Browser")
+        #expect(Set(filtered.visible.map(\.recording.name)) == ["a", "b"])
+        #expect(filtered.filteredApp == "Browser")
+        #expect(filtered.labels.contains { $0.hasPrefix("    button: Browser [filtering] (help: Show every clip again)") })
+        #expect(filtered.labels.contains("    button: Notes (help: Show only the clips that used Notes)"))
+        let plain = panel("")
+        #expect(plain.visible.count == 3 && plain.filteredApp == nil)
+        #expect(!plain.labels.contains { $0.contains("[filtering]") })
+        // No window title in the rows.
+        #expect(!filtered.labels.filter { $0.hasPrefix("    button: ") }.contains { $0.contains("A window") })
     }
 }

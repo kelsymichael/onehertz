@@ -377,3 +377,102 @@ private func expectedLuma(_ index: Int) -> Double { 16 + 219 * level(index) }
     #expect(decoded[0]["changed"] == nil)
     #expect(decoded[1]["changed"] as? Int == 1600)
 }
+
+// MARK: Several recordings in one copy
+
+/// A master of `frames` flat frames whose grey says which recording and which frame.
+private func sessionMaster(_ base: Double, frames: Int, width: Int = Fixtures.width, height: Int = Fixtures.height) async throws -> URL {
+    let profile = Fixtures.bestProfile
+    return try await Fixtures.master(
+        at: (0..<frames).map(Double.init), in: try Fixtures.newFolder(), profile: profile, width: width, height: height
+    ) { _ in Fixtures.flat(red: base, green: base, blue: base, for: profile, width: width, height: height) }
+}
+
+/// One movie, the recordings in the order given, a straight cut at each join.
+@Test func severalRecordingsBecomeOneCopyInOrderWithAStraightCut() async throws {
+    let first = try await sessionMaster(0.2, frames: 40)
+    let second = try await sessionMaster(0.8, frames: 30)
+    let third = try await sessionMaster(0.5, frames: 20)
+    let copy = try Fixtures.newFolder().appendingPathComponent("session.mp4")
+    let sources = [first, second, third].map { ShareExporter.Source(master: $0) }
+
+    let result = try await ShareExporter.export(sources: sources, to: copy, preset: .init(height: 180))
+    #expect(result.masterFrames == 90 && result.frames == 90 && result.holds == 0 && result.skippedFrames == 0)
+    #expect(result.frames == ShareExporter.frames(from: [(40, .none), (30, .none), (20, .none)], speed: .x60))
+
+    let pictures = try await Fixtures.pictures(of: copy)
+    #expect(pictures.count == 90)
+    func luma(_ grey: Double) -> Double { 16 + 219 * grey }
+    // The last frame of one recording, then the first of the next: nothing between them.
+    #expect(abs(pictures[39].luma - luma(0.2)) < 4 && abs(pictures[40].luma - luma(0.8)) < 4)
+    #expect(abs(pictures[69].luma - luma(0.8)) < 4 && abs(pictures[70].luma - luma(0.5)) < 4)
+    #expect(RecordingLibrary.isCurrent(shareCopy: copy))
+    // The masters are as they were: only read.
+    #expect(try await Fixtures.samples(of: first).samples.count == 40)
+}
+
+/// The frame step runs across the joins, so the whole plays at one speed; each recording's
+/// time away is left out and marked as in a copy of it alone.
+@Test func aSessionKeepsOneSpeedAcrossItsJoinsAndEachRecordingsTimeAway() async throws {
+    let first = try await sessionMaster(0.2, frames: 151)
+    let second = try await sessionMaster(0.8, frames: 200)
+    let away = TimeAway(spans: [20..<170])
+    let sources = [ShareExporter.Source(master: first), ShareExporter.Source(master: second, away: away)]
+    for speed in [ShareExporter.Speed.x60, .x120, .x240] {
+        let copy = try Fixtures.newFolder().appendingPathComponent("session.mp4")
+        let result = try await ShareExporter.export(sources: sources, to: copy, preset: .init(height: 180, speed: speed))
+        // 151 kept, then 50 kept of 200 with one hold.
+        #expect(result.masterFrames == 351 && result.skippedFrames == 150 && result.holds == 1, "\(speed)")
+        #expect(result.frames == speed.frames(from: 201) + HoldFrame.frames, "\(speed): \(result.frames)")
+        #expect(result.frames == ShareExporter.frames(from: [(151, .none), (200, away)], speed: speed), "\(speed)")
+    }
+}
+
+/// The copy has the first recording's shape. One of another shape is fitted inside it:
+/// whole, with black bars, never stretched or cropped.
+@Test func aRecordingOfAnotherShapeIsFittedWithBlackBars() async throws {
+    let wide = try await sessionMaster(1, frames: 10, width: 640, height: 360)
+    let tall = try await sessionMaster(1, frames: 10, width: 240, height: 480)
+    let copy = try Fixtures.newFolder().appendingPathComponent("session.mp4")
+    let result = try await ShareExporter.export(
+        sources: [ShareExporter.Source(master: wide), ShareExporter.Source(master: tall)], to: copy, preset: .init(height: 180))
+    #expect(result.width == 320 && result.height == 180 && result.frames == 20)
+    let pictures = try await Fixtures.pictures(of: copy)
+    #expect(pictures.count == 20 && pictures.allSatisfy { $0.width == 320 && $0.height == 180 })
+    // White fills the frame in the first recording. The tall one, whole, is 90 columns
+    // wide in the middle of 320. `luma` is the mean over the middle half (160 columns):
+    // 90 of white and 70 of black bar. Stretched or cropped, it would be all white.
+    let white = 235.0, black = 16.0
+    #expect(abs(pictures[5].luma - white) < 4)
+    let fitted = black + (white - black) * 90 / 160
+    #expect(abs(pictures[15].luma - fitted) < 8, "mean luma \(pictures[15].luma), fitted would be \(fitted)")
+    #expect(ShareExporter.isSameShape((5120, 2880), (3840, 2160)) && !ShareExporter.isSameShape((5120, 2880), (3024, 1964)))
+}
+
+@Test func aSessionNeedsARecordingAndRefusesAnExistingFile() async throws {
+    let master = try await sessionMaster(0.5, frames: 5)
+    let copy = try Fixtures.newFolder().appendingPathComponent("session.mp4")
+    await #expect(throws: OneHertzError.self) { try await ShareExporter.export(sources: [], to: copy) }
+    #expect(!FileManager.default.fileExists(atPath: copy.path))
+    _ = try await ShareExporter.export(sources: [ShareExporter.Source(master: master)], to: copy, preset: .init(height: 180))
+    await #expect(throws: OneHertzError.self) {
+        try await ShareExporter.export(sources: [ShareExporter.Source(master: master)], to: copy, preset: .init(height: 180))
+    }
+    #expect(ShareExporter.frames(from: [], speed: .x60) == 0)
+}
+
+@Test func aSessionCopyIsNamedForItsFirstRecordingAndNeverTakesAUsedName() throws {
+    let folder = try Fixtures.newFolder()
+    #expect(RecordingLibrary.sessionName(first: "2026-01-02_09-05-12", clips: 3, speed: .x120, height: 1080)
+        == "session-2026-01-02_09-05-12-3-clips-1080p-120x.mp4")
+    #expect(RecordingLibrary.sessionName(first: "a", clips: 1, speed: .x60, height: 720, attempt: 2) == "session-a-1-clip-720p-60x-2.mp4")
+    let first = RecordingLibrary.newSessionURL(in: folder, first: "a", clips: 2, speed: .x60, height: 1080)
+    #expect(first.lastPathComponent == "session-a-2-clips-1080p-60x.mp4")
+    try Data("x".utf8).write(to: first, options: .withoutOverwriting)
+    #expect(RecordingLibrary.newSessionURL(in: folder, first: "a", clips: 2, speed: .x60, height: 1080).lastPathComponent
+        == "session-a-2-clips-1080p-60x-2.mp4")
+    // Beside the recordings, and with no master in it, so never listed as one.
+    #expect(RecordingLibrary.sessionsFolder(in: folder).lastPathComponent == "Sessions")
+    try FileManager.default.createDirectory(at: RecordingLibrary.sessionsFolder(in: folder), withIntermediateDirectories: true)
+    #expect(RecordingLibrary.recordings(in: folder, limit: .max).isEmpty)
+}

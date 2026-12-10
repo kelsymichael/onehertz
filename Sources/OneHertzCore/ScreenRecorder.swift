@@ -23,6 +23,25 @@ struct LatestFrame<Frame> {
 /// Records one display at its own pixel size, one frame per second, into a session folder.
 ///
 /// The capture stream only delivers a frame when the screen changes, and on its own clock.
+/// Where each tick lands on the master's timeline: the host clock's time since the first
+/// tick. After a pause the next tick lands one second after the last frame written, so the
+/// master keeps one evenly spaced frame per second and holds no gap, as across a sleep.
+struct TickTimeline {
+    private var origin: CMTime?
+
+    /// The time of a tick at host time `now`; `last` is the last frame's time (invalid when
+    /// there is none). The first tick after a start or a `rebase` fixes the origin.
+    mutating func time(at now: CMTime, after last: CMTime) -> CMTime {
+        if let origin { return now - origin }
+        let start = last.isValid ? last + CMTime(value: 1, timescale: 1) : .zero
+        origin = now - start
+        return start
+    }
+
+    /// The recording was paused: the next tick follows the last frame by one second.
+    mutating func rebase() { origin = nil }
+}
+
 /// So the stream never writes: it keeps the newest frame, and a one-second tick writes
 /// whatever is newest, stamped with the tick's time. The master therefore has exactly one
 /// frame per tick, evenly spaced, and a still screen repeats its last frame.
@@ -101,7 +120,18 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
     private var change = ScreenChange.Samples()
     /// True once `stop()` has begun: frames still arriving are not kept.
     private var isStopping = false
-    private var origin: CMTime?
+    /// True from `pause()` until `resume()` has a new stream: no stream, no ticks, the movie open.
+    private var paused = false
+    /// The stream `pause()` stopped. Held so that what it still reports (a late frame, the
+    /// error a stopped stream was seen to send) is told apart from the stream in use.
+    private var retired: SCStream?
+    /// The master's pixel size: a stream opened by `resume()` must match it.
+    private var size: (width: Int, height: Int)?
+    private var timeline = TickTimeline()
+    /// When `pause()` was called, and after `resume()` the seconds paused, for the log line
+    /// of the next frame written.
+    private var pausedAt: Date?
+    private var pausedSeconds: Double?
     private var repeated = 0
     private var dropped = 0
     private var refusals = 0
@@ -119,6 +149,52 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
     /// call `stop()` afterwards to close the movie.
     @discardableResult
     public func start(onInterruption: (@Sendable (String) -> Void)? = nil) async throws -> Session {
+        // Capture first: a start that fails here (no permission, no display) leaves no files.
+        let capture = try await openStream()
+        let (stream, id, width, height, scale, profile) = (capture.stream, capture.id, capture.width, capture.height, capture.scale, capture.profile)
+
+        do {
+            try folder.create()
+            let writer = try MasterWriter(
+                url: folder.master,
+                settings: .init(width: width, height: height, profile: profile, quality: options.quality))
+            let session = Session(
+                version: OneHertz.version, started: Date(), displayID: id, displayName: options.displayName,
+                width: width, height: height, scale: scale, profile: profile, quality: options.quality,
+                colour: profile.colourTags.map { "\($0.primaries) / \($0.transfer) / \($0.matrix), full range" }
+                    ?? "unverified: as tagged by the capture stream")
+            try folder.writeNew(session, to: folder.session)
+            let context = options.recordsContext ? try ContextLog(url: folder.context, titles: options.logsWindowTitles) : nil
+            queue.sync {
+                self.stream = stream
+                self.size = (width, height)
+                self.writer = writer
+                self.context = context
+                self.onInterruption = onInterruption
+                // Frames that arrived while the files were being made are kept; start writing them.
+                if latest.frame != nil, ticker == nil { startTicking() }
+                // The stream may already have stopped on its own.
+                if let reason = interruption { notify(reason) }
+            }
+            return session
+        } catch {
+            try? await stream.stopCapture()
+            throw error
+        }
+    }
+
+    private struct Capture {
+        let stream: SCStream
+        let id: CGDirectDisplayID
+        let width: Int
+        let height: Int
+        let scale: Double
+        let profile: MasterProfile
+    }
+
+    /// Starts a capture stream on the display, delivering to this recorder: at the start, and
+    /// again at each `resume()`.
+    private func openStream() async throws -> Capture {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let id = options.displayID ?? CGMainDisplayID()
         guard let display = content.displays.first(where: { $0.displayID == id }) else {
@@ -141,39 +217,71 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 2)
         configuration.queueDepth = 5
 
-        // Capture first: a start that fails here (no permission, no display) leaves no files.
-        queue.sync { self.colourTags = profile.colourTags }
+        queue.sync { if self.colourTags == nil { self.colourTags = profile.colourTags } }
         let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         try await stream.startCapture()
+        return Capture(stream: stream, id: id, width: width, height: height, scale: scale, profile: profile)
+    }
 
-        do {
-            try folder.create()
-            let writer = try MasterWriter(
-                url: folder.master,
-                settings: .init(width: width, height: height, profile: profile, quality: options.quality))
-            let session = Session(
-                version: OneHertz.version, started: Date(), displayID: id, displayName: options.displayName,
-                width: width, height: height, scale: scale, profile: profile, quality: options.quality,
-                colour: profile.colourTags.map { "\($0.primaries) / \($0.transfer) / \($0.matrix), full range" }
-                    ?? "unverified: as tagged by the capture stream")
-            try folder.writeNew(session, to: folder.session)
-            let context = options.recordsContext ? try ContextLog(url: folder.context, titles: options.logsWindowTitles) : nil
-            queue.sync {
-                self.stream = stream
-                self.writer = writer
-                self.context = context
-                self.onInterruption = onInterruption
-                // Frames that arrived while the files were being made are kept; start writing them.
-                if latest.frame != nil, ticker == nil { startTicking() }
-                // The stream may already have stopped on its own.
-                if let reason = interruption { notify(reason) }
+    // MARK: Pause
+
+    /// True between `pause()` and a `resume()` that succeeded.
+    public var isPaused: Bool { queue.sync { paused } }
+
+    /// Stops capturing and keeps the movie open. Nothing is captured while paused: the
+    /// capture stream is stopped, not ignored, so macOS shows no recording in progress.
+    /// Frames written before the pause that are not yet in a fragment on disk (up to
+    /// `fragmentSeconds`) stay in memory until the next fragment after `resume()` or `stop()`.
+    /// Does nothing when already paused.
+    public func pause() async throws {
+        let stream: SCStream? = try queue.sync {
+            guard writer != nil, !isStopping, failure == nil, interruption == nil else {
+                throw OneHertzError.writerFailed("the recorder was not running")
             }
-            return session
-        } catch {
-            try? await stream.stopCapture()
-            throw error
+            guard !paused else { return nil }
+            paused = true
+            pausedAt = Date()
+            ticker?.cancel()
+            ticker = nil
+            let stream = self.stream
+            self.stream = nil
+            retired = stream
+            releaseFrames()
+            return stream
         }
+        try? await stream?.stopCapture()
+    }
+
+    /// Starts capturing again into the same movie: the next frame lands one second after the
+    /// last one written, so the master has no gap. Throws when the display is gone or its
+    /// size is no longer the movie's; the recording stays paused and `stop()` closes it.
+    /// Does nothing when not paused.
+    public func resume() async throws {
+        let size: (width: Int, height: Int)? = try queue.sync {
+            guard writer != nil, !isStopping, failure == nil, interruption == nil else {
+                throw OneHertzError.writerFailed("the recorder was not running")
+            }
+            return paused ? self.size : nil
+        }
+        guard let size else { return }
+        let capture = try await openStream()
+        guard capture.width == size.width, capture.height == size.height else {
+            try? await capture.stream.stopCapture()
+            throw OneHertzError.writerFailed(
+                "the display is \(capture.width)×\(capture.height) now and the recording is \(size.width)×\(size.height)")
+        }
+        let isWanted = queue.sync {
+            // Stopped, or the new stream already failed, while it was starting.
+            guard writer != nil, !isStopping, paused, interruption == nil else { return false }
+            stream = capture.stream
+            if let pausedAt { pausedSeconds = (pausedSeconds ?? 0) + max(0, Date().timeIntervalSince(pausedAt)) }
+            pausedAt = nil
+            timeline.rebase()
+            paused = false
+            return true
+        }
+        if !isWanted { try? await capture.stream.stopCapture() }
     }
 
     public func progress() -> Progress {
@@ -246,7 +354,8 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
         else { return }
         // After a stop, a failure or an interruption nothing will write it: holding it would
         // keep a full-size surface (88 MB at 5K) for as long as this recorder lives.
-        guard !isStopping, failure == nil, interruption == nil else { return }
+        // Paused, nothing is kept either, and a stream `pause()` stopped may still deliver.
+        guard !isStopping, !paused, stream !== retired, failure == nil, interruption == nil else { return }
         colourTags?.apply(to: buffer)
         // ScreenCaptureKit hands off this buffer on `queue`; once wrapped it is never mutated again.
         nonisolated(unsafe) let captured = buffer
@@ -255,7 +364,10 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
     }
 
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
+        let stopped = ObjectIdentifier(stream)
         queue.async {
+            // A stream `pause()` stopped reports an error afterwards: that is not an interruption.
+            guard self.retired.map(ObjectIdentifier.init) != stopped else { return }
             guard self.interruption == nil, self.failure == nil else { return }
             self.interruption = error.localizedDescription
             self.ticker?.cancel()
@@ -278,12 +390,8 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
         guard let writer, failure == nil, let buffer = latest.frame else { return }
         // The same clock the timer runs on: it does not advance while the Mac sleeps.
         let now = CMClockGetTime(CMClockGetHostTimeClock())
-        let origin = self.origin ?? {
-            self.origin = now
-            return now
-        }()
         do {
-            guard try writer.append(buffer, at: now - origin) else {
+            guard try writer.append(buffer, at: timeline.time(at: now, after: writer.lastTime)) else {
                 dropped += 1
                 refusals += 1
                 if refusals >= Self.refusalLimit {
@@ -298,7 +406,11 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
             // A repeated frame changed nothing. A fresh one may still be the same picture
             // delivered again, so it is measured.
             let changed: Int? = isRepeat ? 0 : buffer.withUnsafeBuffer { change.update(with: $0) }
-            try context?.record(frame: writer.frameCount - 1, at: writer.lastTime.seconds, repeated: isRepeat, changed: changed)
+            let wasPaused = pausedSeconds
+            pausedSeconds = nil
+            try context?.record(
+                frame: writer.frameCount - 1, at: writer.lastTime.seconds, repeated: isRepeat, changed: changed,
+                paused: wasPaused.map { ($0 * 10).rounded() / 10 })
         } catch {
             failure = error.localizedDescription
             ticker?.cancel()

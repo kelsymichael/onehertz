@@ -30,6 +30,11 @@ public struct ContextSample: Codable, Sendable, Equatable {
     /// clip was about. For a browser it is the page's title. Absent when titles are turned
     /// off, the app has no titled window, or the recording predates titles.
     public var title: String? = nil
+    /// On the first frame after a pause: how many seconds the recording was paused before
+    /// it. The master holds no gap there, so this is where a pause and its length are kept.
+    /// Absent on every other frame. It stays in the recording's folder: a share copy shows
+    /// nothing at a pause.
+    public var paused: Double? = nil
 }
 
 /// Samples context once per frame and appends it to a JSON-lines file.
@@ -80,8 +85,10 @@ public final class ContextLog: @unchecked Sendable {
     }
 
     /// Samples now and appends one line.
-    public func record(frame: Int, at seconds: Double, repeated: Bool, changed: Int? = nil) throws {
-        try append(sample(frame: frame, at: seconds, repeated: repeated, changed: changed))
+    public func record(frame: Int, at seconds: Double, repeated: Bool, changed: Int? = nil, paused: Double? = nil) throws {
+        var sample = sample(frame: frame, at: seconds, repeated: repeated, changed: changed)
+        sample.paused = paused
+        try append(sample)
     }
 
     public func append(_ sample: ContextSample) throws {

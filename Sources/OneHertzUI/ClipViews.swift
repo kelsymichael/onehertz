@@ -13,11 +13,15 @@ package struct ClipDetails {
     /// until read, and for recordings made before the name was kept. On this Mac only: it
     /// can name a person's own device, so nothing shared carries it.
     package var displayName: String?
+    /// The apps the recording used (`SessionContext.usedApps`): names only, never a window
+    /// title. Empty until read. A search and the overview's app rows match them.
+    package var apps: [String]
 
-    package init(picture: CGImage? = nil, context: String? = nil, displayName: String? = nil) {
+    package init(picture: CGImage? = nil, context: String? = nil, displayName: String? = nil, apps: [String] = []) {
         self.picture = picture
         self.context = context
         self.displayName = displayName
+        self.apps = apps
     }
 }
 
@@ -578,6 +582,73 @@ struct SectionHeading: View {
             .accessibilityAddTraits(.isHeader)
         } else {
             Color.clear.frame(height: 10)
+        }
+    }
+}
+
+/// One video being made of several recordings, and how far it has got (0 to 1).
+package struct SessionExport: Equatable, Sendable {
+    package var recordings: Set<Recording.ID>
+    package var fraction: Double
+
+    package init(recordings: Set<Recording.ID>, fraction: Double = 0) {
+        self.recordings = recordings
+        self.fraction = fraction
+    }
+}
+
+/// Several clips as one video: which recordings go in, and the words on the button.
+package enum SessionText {
+    package static let title = "Export as One Video"
+
+    /// The recordings of `clips` that can go into one video, oldest first, so it plays in
+    /// the order things happened: closed recordings only. Fewer than two is no session.
+    package static func recordings(_ clips: [Clip]) -> [Recording] {
+        let closed = clips.map(\.recording).filter { !$0.isInProgress && $0.summary != nil }
+        guard closed.count >= 2 else { return [] }
+        return closed.sorted { ($0.created ?? .distantPast, $0.name) < ($1.created ?? .distantPast, $1.name) }
+    }
+
+    package static func help(count: Int, speed: ShareExporter.Speed) -> String {
+        "Make one \(speed.rawValue)× video of these \(count) clips, in the order they were recorded, and show it in Finder. The clips stay as they are."
+    }
+
+    /// "Making one video… 40%".
+    package static func progress(_ fraction: Double) -> String {
+        "Making one video… \(Int((max(0, min(1, fraction)) * 100).rounded()))%"
+    }
+
+    package static let busyHelp = "Another video is being made"
+}
+
+/// "Export as One Video" at the end of a day's heading: one video of the clips under it.
+/// While it is being made the button reads how far it has got.
+struct SessionButton: View {
+    let recordings: [Recording]
+    let speed: ShareExporter.Speed
+    /// The session being made, of these recordings or others.
+    let session: SessionExport?
+    let make: @MainActor ([Recording]) -> Void
+
+    private var isMine: Bool { session.map { $0.recordings == Set(recordings.map(\.id)) } ?? false }
+
+    var body: some View {
+        if isMine, let session {
+            Text(SessionText.progress(session.fraction))
+                .font(.paneFont(11).monospacedDigit())
+                .foregroundStyle(.secondary)
+        } else {
+            Button { make(recordings) } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "film.stack").font(.paneFont(11))
+                    Text(SessionText.title).font(.paneFont(11, .medium))
+                }
+                .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(session != nil)
+            .help(session == nil ? SessionText.help(count: recordings.count, speed: speed) : SessionText.busyHelp)
         }
     }
 }

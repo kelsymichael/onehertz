@@ -5,42 +5,193 @@ import OneHertzCore
 // Plain values and pure helpers the workspace window's panes share. No view and no model is
 // read here, so each is tested with made-up values.
 
-/// The clip the person selected, by recording id. Selection is not kept between launches.
+/// The clips the person selected, by recording id: one by a click, several by ⌘-click and
+/// ⇧-click. Selection is not kept between launches.
 package struct WorkspaceSelection: Equatable, Sendable {
-    package var id: Recording.ID?
+    package private(set) var ids: Set<Recording.ID>
+    /// Where a ⇧-click's range starts: the clip of the last click or ⌘-click.
+    package private(set) var anchor: Recording.ID?
 
     package init(_ id: Recording.ID? = nil) {
-        self.id = id
+        ids = id.map { [$0] } ?? []
+        anchor = id
+    }
+
+    /// Several clips, as a tool draws them; the range starts at the last.
+    package init(ids: [Recording.ID]) {
+        self.ids = Set(ids)
+        anchor = ids.last
     }
 
     package static let none = WorkspaceSelection()
 
-    /// The selected clip, or nil when nothing is selected or the clip is not in `visible`:
-    /// there is no fallback to the first clip.
+    /// The one selected clip's id; nil with none selected and with several.
+    package var id: Recording.ID? { ids.count == 1 ? ids.first : nil }
+
+    /// What a click on a clip does, by the keys held: ⌘ adds or removes the clip, ⇧ selects
+    /// from the last clicked clip to this one, neither selects this clip alone.
+    package enum Click: Equatable, Sendable {
+        case only, toggle, range
+
+        package static func kind(command: Bool, shift: Bool) -> Click {
+            command ? .toggle : (shift ? .range : .only)
+        }
+    }
+
+    /// The one selected clip, or nil when none or several are selected or the clip is not
+    /// in `visible`: there is no fallback to the first clip.
     package func clip(in visible: [Clip]) -> Clip? {
         guard let id else { return nil }
         return visible.first { $0.recording.id == id }
     }
 
+    /// Every selected clip in `visible`, in its order.
+    package func clips(in visible: [Clip]) -> [Clip] {
+        ids.isEmpty ? [] : visible.filter { ids.contains($0.recording.id) }
+    }
+
     package func isSelected(_ recording: Recording) -> Bool {
-        id == recording.id
+        ids.contains(recording.id)
     }
 
     package mutating func select(_ recording: Recording) {
-        id = recording.id
+        ids = [recording.id]
+        anchor = recording.id
+    }
+
+    /// A ⌘-click: the clip joins the selection, or leaves it.
+    package mutating func toggle(_ recording: Recording) {
+        ids.formSymmetricDifference([recording.id])
+        anchor = recording.id
+    }
+
+    /// A ⇧-click: every clip from the last clicked one to this one, in the order shown,
+    /// replaces the selection. The range still starts where it did, so a second ⇧-click
+    /// moves its other end. With no clip to start from it selects this one.
+    package mutating func extend(to recording: Recording, in visible: [Recording.ID]) {
+        guard let anchor, let from = visible.firstIndex(of: anchor), let to = visible.firstIndex(of: recording.id) else {
+            select(recording)
+            return
+        }
+        ids = Set(visible[min(from, to)...max(from, to)])
+    }
+
+    package mutating func click(_ recording: Recording, _ kind: Click, in visible: [Recording.ID]) {
+        switch kind {
+        case .only: select(recording)
+        case .toggle: toggle(recording)
+        case .range: extend(to: recording, in: visible)
+        }
     }
 
     package mutating func clear() {
-        id = nil
+        ids = []
+        anchor = nil
     }
 
-    /// Clears the selection when its clip is not in `visible` (filtered out, sorted away,
+    /// Lets go of every selected clip that is not in `visible` (filtered out, folded away,
     /// deleted in Finder). Returns whether it did.
     @discardableResult
     package mutating func clearIfMissing(from visible: [Clip]) -> Bool {
-        guard id != nil, clip(in: visible) == nil else { return false }
-        id = nil
+        guard !ids.isEmpty else { return false }
+        let kept = ids.intersection(visible.map(\.recording.id))
+        guard kept != ids else { return false }
+        ids = kept
+        if let anchor, !kept.contains(anchor) { self.anchor = nil }
         return true
+    }
+}
+
+/// Several selected clips, as the inspector and the selection bar show them: how many, how
+/// long, which go into one video and in what order, and the words for it.
+package struct SeveralClips {
+    /// The selected clips, in the order shown.
+    package let clips: [Clip]
+    /// The clips one video can hold, oldest first, the order it plays: recordings that are
+    /// not in progress and have a length (a cut-off one that `Recovery` could read counts).
+    package let usable: [Clip]
+    /// The rest: a recording in progress, or one cut off with nothing to read back.
+    package let leftOut: [Clip]
+
+    package init(_ clips: [Clip]) {
+        self.clips = clips
+        let (usable, leftOut) = (clips.filter(Self.isUsable), clips.filter { !Self.isUsable($0) })
+        self.usable = usable.sorted {
+            ($0.recording.created ?? .distantPast, $0.recording.name) < ($1.recording.created ?? .distantPast, $1.recording.name)
+        }
+        self.leftOut = leftOut
+    }
+
+    static func isUsable(_ clip: Clip) -> Bool { !clip.recording.isInProgress && clip.recording.summary != nil }
+
+    /// What "Export as One Video" is handed; empty with fewer than two usable clips.
+    package var recordings: [Recording] { SessionText.recordings(clips) }
+    package var canExport: Bool { !recordings.isEmpty }
+
+    /// "3 clips".
+    package var title: String { "\(clips.count) clips" }
+
+    /// How long the usable clips ran, together.
+    package var recordedSeconds: Double { usable.reduce(0) { $0 + ($1.recording.summary?.seconds ?? 0) } }
+    package var recordedLength: String { Format.length(recordedSeconds) }
+
+    /// "2 can be exported" when some are left out, "1 can be exported" and so on; nil when all can.
+    package var usableNote: String? {
+        leftOut.isEmpty ? nil : "\(usable.count) can be exported"
+    }
+
+    /// "3 clips · 1h 12m", or "3 clips · 2 can be exported".
+    package var summary: String { "\(title) · \(usableNote ?? recordedLength)" }
+
+    /// Under the summary: why the button is off, what is left out, or the order.
+    package var note: String {
+        if !canExport { return Self.tooFewNote }
+        return leftOut.isEmpty ? Self.orderNote : Self.leftOutNote
+    }
+
+    package static let orderNote = "In the order they were recorded"
+    package static let leftOutNote = "Only finished recordings go into one video"
+    package static let tooFewNote = "One video needs two or more finished recordings"
+
+    /// "~1 min 12 sec MP4": about how long the one video plays. Time away is left out.
+    package func estimatedOutput(speed: ShareExporter.Speed) -> String {
+        guard canExport else { return "—" }
+        let kind = RecordingLibrary.Copy.Kind.share(speed: speed, height: RecordingLibrary.Copy.Kind.standardHeight)
+        let seconds = usable.reduce(0.0) { total, clip in
+            total + kind.seconds(masterFrames: clip.recording.summary?.frames ?? 0, away: clip.recording.away)
+        }
+        return "~\(WorkspaceText.duration(seconds)) MP4"
+    }
+
+    /// The button's words: the title, or how far the video of these clips has got.
+    package func buttonTitle(session: SessionExport?) -> String {
+        if let session, isMaking(session) { return SessionText.progress(session.fraction) }
+        return SessionText.title
+    }
+
+    package func isMaking(_ session: SessionExport?) -> Bool {
+        guard let session, canExport else { return false }
+        return session.recordings == Set(recordings.map(\.id))
+    }
+
+    /// Off with too few usable clips and while any one video is being made.
+    package func isDisabled(session: SessionExport?) -> Bool { !canExport || session != nil }
+
+    package func help(speed: ShareExporter.Speed, session: SessionExport?) -> String {
+        if !canExport { return Self.tooFewNote }
+        if session != nil { return isMaking(session) ? SessionText.progress(session?.fraction ?? 0) : SessionText.busyHelp }
+        return SessionText.help(count: recordings.count, speed: speed)
+    }
+
+    /// "Today 9:58 AM", for a clip's row in the list.
+    package static func when(_ clip: Clip, now: Date, calendar: Calendar) -> String {
+        guard let created = clip.recording.created else { return clip.recording.name }
+        return "\(Format.dayTitle(calendar.startOfDay(for: created), now: now, calendar: calendar)) \(Format.time(created))"
+    }
+
+    /// Why a clip is left out.
+    package static func leftOutReason(_ clip: Clip) -> String {
+        clip.recording.isInProgress ? "Recording now" : "Nothing to read"
     }
 }
 
@@ -55,11 +206,34 @@ package enum WorkspaceSearch {
         !terms(query).isEmpty
     }
 
-    /// The text a search reads for a clip: what was on screen, when it started, the folder
-    /// name, the display, and the tags. It reads context only: no picture is needed.
+    /// The text a search reads for a clip: what was on screen, the apps it used, when it
+    /// started, the folder name, the display, and the tags. It reads context only: no
+    /// picture is needed.
     package static func haystack(_ clip: Clip) -> String {
-        [clip.headline, clip.title, clip.recording.name, clip.details.displayName ?? "", clip.tags.map(\.text).joined(separator: " ")]
-            .joined(separator: " ").lowercased()
+        [
+            clip.headline, clip.details.apps.joined(separator: " "), clip.title, clip.recording.name,
+            clip.details.displayName ?? "", clip.tags.map(\.text).joined(separator: " "),
+        ]
+        .joined(separator: " ").lowercased()
+    }
+
+    /// Whether the query is this app's name and nothing else, in any case: the filter a
+    /// click on the app's row sets.
+    package static func isFilter(_ query: String, app name: String) -> Bool {
+        let words = terms(name)
+        return !words.isEmpty && terms(query) == words
+    }
+
+    /// The listed app the query filters by, if it is exactly one's name.
+    package static func filteredApp(_ query: String, among apps: [SessionContext.App]?) -> String? {
+        guard isActive(query) else { return nil }
+        return apps?.first { isFilter(query, app: $0.name) }?.name
+    }
+
+    /// The query after a click on an app's row: the app's name, or nothing when the query
+    /// was already that name.
+    package static func toggled(_ query: String, app name: String) -> String {
+        isFilter(query, app: name) ? "" : name
     }
 
     /// The clips that contain every word of `query`, in any case. A blank query keeps all.
@@ -111,6 +285,10 @@ package enum WorkspaceSearch {
 
 /// Which parts of the workspace window are shown. The sidebar and the inspector are kept
 /// between launches; the rest follows from them.
+///
+/// The kept layout is what the person wants. What a window shows is that layout `fitted`
+/// to its width: a wanted panel is left out while there is no room for it and comes back
+/// when there is; a panel the person closed stays closed at any width.
 package struct WorkspaceLayout: Equatable, Sendable {
     package var showsSidebar: Bool
     package var showsInspector: Bool
@@ -123,10 +301,46 @@ package struct WorkspaceLayout: Equatable, Sendable {
     /// The compact strip under the toolbar (Record, the display, today's total, "Stats & Display").
     package var showsStrip: Bool { !showsSidebar }
 
-    /// The bottom selection bar: only with the inspector hidden and a clip selected.
+    /// The bottom selection bar: only with the inspector hidden and a clip (or several) selected.
     package func showsSelectionBar(hasSelection: Bool) -> Bool {
         !showsInspector && hasSelection
     }
+
+    /// The narrowest window that shows these columns with the centre at its smallest.
+    package var fittingWidth: CGFloat {
+        WorkspaceMetrics.centreMinimumWidth
+            + (showsSidebar ? WorkspaceMetrics.sidebarWidth : 0)
+            + (showsInspector ? WorkspaceMetrics.inspectorWidth : 0)
+    }
+
+    /// What a window this wide shows of this layout: the inspector gives way first (the
+    /// selection bar stands in), then the sidebar (the strip). It never adds a column.
+    package func fitted(to width: CGFloat) -> WorkspaceLayout {
+        var shown = self
+        if shown.fittingWidth > width { shown.showsInspector = false }
+        if shown.fittingWidth > width { shown.showsSidebar = false }
+        return shown
+    }
+
+    /// The widths at which `fitted` can change its answer, narrowest first.
+    package static let breakpoints: [CGFloat] = [
+        WorkspaceLayout(showsSidebar: true, showsInspector: false).fittingWidth,
+        WorkspaceLayout(showsSidebar: false, showsInspector: true).fittingWidth,
+        WorkspaceLayout().fittingWidth,
+    ]
+
+    /// A width reduced to the last breakpoint it has passed (0 under the first): `fitted`
+    /// answers the same for both, and a window dragged between two breakpoints keeps one value.
+    package static func step(for width: CGFloat) -> CGFloat {
+        breakpoints.last { $0 <= width } ?? 0
+    }
+
+    /// How wide the window must be for a sidebar the person opens to show.
+    package static var widthToShowSidebar: CGFloat { WorkspaceLayout(showsSidebar: true, showsInspector: false).fittingWidth }
+
+    /// How wide the window must be for an inspector the person opens to show: with the
+    /// sidebar wanted too, wide enough for both, since the inspector gives way first.
+    package var widthToShowInspector: CGFloat { WorkspaceLayout(showsSidebar: showsSidebar, showsInspector: true).fittingWidth }
 }
 
 /// The window's measurements, shared by the panes and the window.
@@ -143,8 +357,9 @@ package enum WorkspaceMetrics {
     package static let minimumHeight: CGFloat = 560
     package static let defaultWidth: CGFloat = 1240
     package static let defaultHeight: CGFloat = 820
-    /// The window's smallest width: every column shown.
-    package static var minimumWidth: CGFloat { sidebarWidth + centreMinimumWidth + inspectorWidth }
+    /// The narrowest window that shows every column. The window itself goes down to
+    /// `centreMinimumWidth`: narrower than this, wanted panels give way (`WorkspaceLayout.fitted`).
+    package static var everyColumnWidth: CGFloat { sidebarWidth + centreMinimumWidth + inspectorWidth }
 }
 
 /// What the inspector can play for a clip: a made share copy, never the master.

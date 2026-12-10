@@ -79,6 +79,21 @@ public struct SessionContext: Sendable, Equatable {
         apps.isEmpty ? nil : apps.prefix(3).map(\.name).joined(separator: ", ")
     }
 
+    /// An app counts as used in a recording when it was in front this many seconds or more.
+    public static let usedSeconds = 60
+
+    /// The names of the apps this recording used, most time first: every app in front for
+    /// `usedSeconds` or more, and always the app in front the longest, so a recording
+    /// shorter than a minute, or one spent hopping between apps, still has its app. Names
+    /// only, each once.
+    public var usedApps: [String] {
+        var names: [String] = []
+        for (index, app) in apps.enumerated() where index == 0 || app.seconds >= Self.usedSeconds {
+            if !names.contains(app.name) { names.append(app.name) }
+        }
+        return names
+    }
+
     // MARK: Counting
 
     /// One line of `context.jsonl`, the fields this needs. Decoding only these keeps an

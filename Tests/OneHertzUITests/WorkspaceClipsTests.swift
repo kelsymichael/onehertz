@@ -39,7 +39,7 @@ import Testing
         ClipSection.sections(clips, sort: .newest, now: Self.now, calendar: Self.calendar)
     }
 
-    private func pane(_ clips: [Clip], layout: ClipLayout = .grid, query: String = "", selected: Recording.ID? = nil) -> [String] {
+    private func pane(_ clips: [Clip], layout: ClipLayout = .grid, query: String = "", selected: Set<Recording.ID> = []) -> [String] {
         WorkspaceClipsPane.labels(
             sections: sections(clips), isLibraryEmpty: clips.isEmpty, query: query, layout: layout, notice: nil, selected: selected)
     }
@@ -51,7 +51,7 @@ import Testing
         #expect(WorkspaceClipText.infoLabel(closed).hasSuffix(" · ✓ 60×"))
         let plain = clip(recording("plain"))
         #expect(WorkspaceClipText.infoLabel(plain) == plain.detail(grouped: true))
-        let lines = pane([closed], selected: closed.recording.id)
+        let lines = pane([closed], selected: [closed.recording.id])
         #expect(lines.contains("header: CLIPS · 1 clip · \(Format.size(5_100_000))"))
         #expect(lines.contains("clip: Notes · Draft [selected]"))
         #expect(lines.contains { $0.hasPrefix("day: Today") })
@@ -84,7 +84,7 @@ import Testing
     @Test func theEmptyStatesNameTheirCause() {
         #expect(pane([]).contains { $0.contains(ClipsPane.emptyTitle) })
         let none = WorkspaceClipsPane.labels(
-            sections: [], isLibraryEmpty: false, query: "made-up", layout: .grid, notice: nil, selected: nil)
+            sections: [], isLibraryEmpty: false, query: "made-up", layout: .grid, notice: nil, selected: [])
         #expect(none.contains { $0.contains(WorkspaceClipsPane.noMatchTitle) && $0.contains("made-up") })
         #expect(none.contains { $0.contains("button: Clear Filter") })
     }

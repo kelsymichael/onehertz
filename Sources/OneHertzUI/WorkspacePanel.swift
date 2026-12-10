@@ -8,7 +8,8 @@ import SwiftUI
 /// It owns what the window forgets at quit: the selection, the search, the clip under the
 /// pointer, the days whose short clips are opened out, and whether the sidebar shows
 /// Preferences. Sidebar and inspector visibility come in as `layout` and go out through
-/// `actions.setShowsSidebar` / `setShowsInspector`.
+/// `actions.setShowsSidebar` / `setShowsInspector`: that is what the person wants. What is
+/// drawn is `shown`, the same fitted to the window's width, and a resize sets neither.
 ///
 /// Values that change every second of a recording (`live`, `livePicture`) are read only
 /// inside the `Live…` leaf views; `WorkspaceLiveTests` holds the panel to it.
@@ -32,6 +33,8 @@ package struct WorkspacePanel: View {
     let actions: MenuActions
     /// Per-app time across the library, for the overview; nil until read.
     let apps: [SessionContext.App]?
+    /// The one video being made of several clips, if any.
+    let session: SessionExport?
     /// The moment "today" is counted from, and the calendar: a tool can fix both.
     let now: Date
     let calendar: Calendar
@@ -48,20 +51,34 @@ package struct WorkspacePanel: View {
     @State private var playing = PlaybackFocus()
     /// What the library pass produced, kept until one of its inputs changes.
     @State private var cache: WorkspaceDerivedCache
+    /// The window's width as the last breakpoint passed (`WorkspaceLayout.step`), so a drag
+    /// draws the panel again only when a column comes or goes.
+    @State private var widthStep: CGFloat
+    /// The window, for growing it when the person opens a panel it has no room for.
+    @State private var reach = WindowReach()
     @FocusState private var searchFocused: Bool
 
     /// What a tool sets before drawing: a selection, a search, a hovered clip, Preferences.
     package struct Initial: Sendable {
         package var selected: Recording.ID?
+        /// Several selected clips, in the order clicked; used instead of `selected` when not empty.
+        package var selectedSeveral: [Recording.ID] = []
         package var query = ""
         package var hovered: Recording.ID?
         package var showsPreferences = false
+        /// The width the window is drawn at; nil is wide enough for every column.
+        package var width: CGFloat?
 
-        package init(selected: Recording.ID? = nil, query: String = "", hovered: Recording.ID? = nil, showsPreferences: Bool = false) {
+        package init(
+            selected: Recording.ID? = nil, selectedSeveral: [Recording.ID] = [], query: String = "", hovered: Recording.ID? = nil,
+            showsPreferences: Bool = false, width: CGFloat? = nil
+        ) {
             self.selected = selected
+            self.selectedSeveral = selectedSeveral
             self.query = query
             self.hovered = hovered
             self.showsPreferences = showsPreferences
+            self.width = width
         }
     }
 
@@ -84,6 +101,7 @@ package struct WorkspacePanel: View {
         cache: WorkspaceDerivedCache = WorkspaceDerivedCache(),
         keys: WorkspaceKeys = WorkspaceKeys(),
         apps: [SessionContext.App]? = nil,
+        session: SessionExport? = nil,
         now: Date = Date(),
         calendar: Calendar = .current
     ) {
@@ -102,15 +120,20 @@ package struct WorkspacePanel: View {
         self.layout = layout
         self.actions = actions
         self.apps = apps
+        self.session = session
         self.now = now
         self.calendar = calendar
         self.initial = initial
         self.keys = keys
-        _selection = State(initialValue: WorkspaceSelection(initial.selected))
+        _selection = State(initialValue: initial.selectedSeveral.isEmpty ? WorkspaceSelection(initial.selected) : WorkspaceSelection(ids: initial.selectedSeveral))
         _query = State(initialValue: initial.query)
         _showsPreferences = State(initialValue: initial.showsPreferences)
         _cache = State(initialValue: cache)
+        _widthStep = State(initialValue: WorkspaceLayout.step(for: initial.width ?? .infinity))
     }
+
+    /// The columns drawn: the ones the person wants that this width has room for.
+    var shown: WorkspaceLayout { layout.fitted(to: widthStep) }
 
     // MARK: Values (read by the body, the tests and the labels; none reads a live value)
 
@@ -120,7 +143,11 @@ package struct WorkspacePanel: View {
     struct Derived {
         let sections: [ClipSection]
         let visible: [Clip]
+        /// The one selected clip; nil with none and with several.
         let selected: Clip?
+        /// Two or more selected clips; nil with none and with one.
+        let several: SeveralClips?
+        var hasSelection: Bool { selected != nil || several != nil }
         let summary: String?
         /// The visible clips' ids and each section's, made with the rest so a change handler
         /// does not map every clip again on every pass.
@@ -154,8 +181,10 @@ package struct WorkspacePanel: View {
                 summary: WorkspaceSearch.summary(visibleCount: visible.count, recordings: recordings, query: query),
                 visibleIDs: visible.map(\.recording.id), sectionIDs: sections.map { $0.clips.map(\.recording.id) })
         }
+        let chosen = selection.clips(in: value.visible)
         return Derived(
-            sections: value.sections, visible: value.visible, selected: selection.clip(in: value.visible),
+            sections: value.sections, visible: value.visible, selected: chosen.count == 1 ? chosen[0] : nil,
+            several: chosen.count > 1 ? SeveralClips(chosen) : nil,
             summary: value.summary, visibleIDs: value.visibleIDs, sectionIDs: value.sectionIDs)
     }
 
@@ -180,6 +209,10 @@ package struct WorkspacePanel: View {
     package var summary: String? { derived().summary }
 
     var totalBytes: Int { recordings.reduce(0) { $0 + $1.bytes } }
+
+    /// The overview's app the clips are filtered by: the query, when it is one listed app's
+    /// name and nothing else. Its row is marked, and a click on it clears the filter.
+    package var filteredApp: String? { WorkspaceSearch.filteredApp(query, among: apps.map { Array($0.prefix(OverviewStrip.appCount)) }) }
 
     /// Asks for the context of every clip, for a search to match. Never a picture.
     package func askForSearchContext() { askForSearchContext(for: recordings) }
@@ -212,6 +245,7 @@ package struct WorkspacePanel: View {
     package var body: some View {
         let derived = derived()
         let stats = stats
+        let layout = shown
         // Every pass: a shortcut may run a button's action from an earlier pass (see
         // `WorkspaceKeys`), so the action only names its key and this pass answers it.
         keys.handle = { press($0) }
@@ -225,21 +259,31 @@ package struct WorkspacePanel: View {
                     LiveWorkspaceSidebar(
                         state: capture, preview: preview, live: live, update: update, settings: settings, stats: stats,
                         apps: apps, calendar: calendar, totalBytes: totalBytes, showsPreferences: showsPreferences,
-                        actions: actions, setShowsPreferences: { showsPreferences = $0 })
+                        actions: actions, setShowsPreferences: { showsPreferences = $0 },
+                        filteredApp: filteredApp, setFilter: { query = $0 })
                         .frame(width: WorkspaceMetrics.sidebarWidth - 1)
                     Rectangle().fill(Palette.line).frame(width: 1)
                 }
                 centre(derived, stats: stats)
                 if layout.showsInspector {
                     Rectangle().fill(Palette.line).frame(width: 1)
-                    ClipInspector(
-                        clip: derived.selected, playback: derived.selected.map { playback($0.recording) } ?? .none,
-                        speed: settings.playSpeed, actions: actions, now: now, calendar: calendar)
-                        .frame(width: WorkspaceMetrics.inspectorWidth - 1)
+                    Group {
+                        if let several = derived.several {
+                            SeveralClipsInspector(
+                                several: several, speed: settings.playSpeed, session: session, actions: actions, now: now, calendar: calendar)
+                        } else {
+                            ClipInspector(
+                                clip: derived.selected, playback: derived.selected.map { playback($0.recording) } ?? .none,
+                                speed: settings.playSpeed, actions: actions, now: now, calendar: calendar)
+                        }
+                    }
+                    .frame(width: WorkspaceMetrics.inspectorWidth - 1)
                 }
             }
         }
-        .frame(minWidth: minimumWidth, minHeight: WorkspaceMetrics.minimumHeight)
+        .frame(minWidth: Self.minimumWidth, minHeight: WorkspaceMetrics.minimumHeight)
+        .onGeometryChange(for: CGFloat.self) { WorkspaceLayout.step(for: $0.size.width) } action: { widthStep = $0 }
+        .background(WindowAnchor(reach: reach))
         .background(Palette.canvas)
         .environment(playing)
         .background(shortcuts)
@@ -256,9 +300,12 @@ package struct WorkspacePanel: View {
     /// The centre column: the strip when the sidebar is hidden, the clips, the bar when the
     /// inspector is hidden and a clip is selected.
     private func centre(_ derived: Derived, stats: UsageStats) -> some View {
-        VStack(spacing: 0) {
+        let layout = shown
+        return VStack(spacing: 0) {
             if layout.showsStrip {
-                WorkspaceStrip(state: capture, stats: stats, apps: apps, calendar: calendar, settings: settings, actions: actions)
+                WorkspaceStrip(
+                    state: capture, stats: stats, apps: apps, calendar: calendar, settings: settings, actions: actions,
+                    filteredApp: filteredApp, setFilter: { query = $0 })
                     .frame(height: WorkspaceMetrics.stripHeight)
                 Rectangle().fill(Palette.line).frame(height: 1)
             }
@@ -266,26 +313,53 @@ package struct WorkspacePanel: View {
                 notice: notice, sections: derived.sections, isLibraryEmpty: recordings.isEmpty, query: query,
                 layout: settings.layout, selection: selection, hovered: initial.hovered, sectionIDs: derived.sectionIDs, unfolded: $unfolded, actions: actions,
                 select: { recording in
-                    selection.select(recording)
+                    click(recording, visible: derived.visibleIDs)
                     actions.appear(recording)
                 },
                 clearSelection: { selection.clear() },
                 clearQuery: { query = "" },
-                playback: playback, speed: settings.playSpeed, playing: playing)
-            if layout.showsSelectionBar(hasSelection: derived.selected != nil), let clip = derived.selected {
+                playback: playback, speed: settings.playSpeed, playing: playing, session: session)
+            if layout.showsSelectionBar(hasSelection: derived.hasSelection) {
                 Rectangle().fill(Palette.line).frame(height: 1)
-                SelectionBar(clip: clip, speed: settings.playSpeed, actions: actions) { actions.setShowsInspector(true) }
-                    .frame(height: WorkspaceMetrics.selectionBarHeight)
+                Group {
+                    if let several = derived.several {
+                        SeveralClipsBar(several: several, speed: settings.playSpeed, session: session, actions: actions) { showInspector() }
+                    } else if let clip = derived.selected {
+                        SelectionBar(clip: clip, speed: settings.playSpeed, actions: actions) { showInspector() }
+                    }
+                }
+                .frame(height: WorkspaceMetrics.selectionBarHeight)
             }
         }
         .frame(minWidth: WorkspaceMetrics.centreMinimumWidth, maxWidth: .infinity)
     }
 
-    /// The narrowest the window can be with these columns shown.
-    var minimumWidth: CGFloat {
-        WorkspaceMetrics.centreMinimumWidth
-            + (layout.showsSidebar ? WorkspaceMetrics.sidebarWidth : 0)
-            + (layout.showsInspector ? WorkspaceMetrics.inspectorWidth : 0)
+    /// A click on a clip, by the keys held with it: ⌘ adds or removes the clip, ⇧ selects
+    /// the range from the last clicked clip in the order shown, neither selects it alone.
+    /// The second click of a ⌘-double-click changes nothing: the first already chose.
+    private func click(_ recording: Recording, visible: [Recording.ID]) {
+        let event = NSApp.currentEvent
+        let flags = event?.modifierFlags ?? []
+        let kind = WorkspaceSelection.Click.kind(command: flags.contains(.command), shift: flags.contains(.shift))
+        let isRepeat = (event?.type == .leftMouseUp || event?.type == .leftMouseDown) && (event?.clickCount ?? 1) > 1
+        if kind == .toggle, isRepeat { return }
+        selection.click(recording, kind, in: visible)
+    }
+
+    /// The narrowest the window can be, whatever the person wants shown: the centre column
+    /// alone. Wanted panels give way on the way down (`WorkspaceLayout.fitted`).
+    static let minimumWidth = WorkspaceMetrics.centreMinimumWidth
+
+    /// The person opens the sidebar: it is wanted from now on, and a window with no room
+    /// for it grows until it has, as a Finder window does.
+    private func showSidebar() {
+        actions.setShowsSidebar(true)
+        reach.widen(to: WorkspaceLayout.widthToShowSidebar)
+    }
+
+    private func showInspector() {
+        actions.setShowsInspector(true)
+        reach.widen(to: layout.widthToShowInspector)
     }
 
     /// The keys the window answers, each bound once, here: the app has no menu bar, and the
@@ -326,16 +400,17 @@ package struct WorkspacePanel: View {
     /// What a key does with this pass's values. Only `keys.handle` calls it.
     private func press(_ key: WorkspaceKeys.Key) {
         switch key {
-        case .sidebar: actions.setShowsSidebar(!layout.showsSidebar)
-        case .inspector: actions.setShowsInspector(!layout.showsInspector)
+        // By what is drawn, not what is wanted: a panel the width has hidden is opened.
+        case .sidebar: if shown.showsSidebar { actions.setShowsSidebar(false) } else { showSidebar() }
+        case .inspector: if shown.showsInspector { actions.setShowsInspector(false) } else { showInspector() }
         case .filter: searchFocused = true
         case .record: if capture.canToggle { actions.toggleRecording() }
         case .preferences:
-            if layout.showsSidebar {
+            if shown.showsSidebar {
                 showsPreferences.toggle()
             } else {
                 // Preferences live in the sidebar: show it, open on them.
-                actions.setShowsSidebar(true)
+                showSidebar()
                 showsPreferences = true
             }
         case .escape:
@@ -388,17 +463,17 @@ package struct WorkspacePanel: View {
         let derived = derived()
         return Self.labels(
             capture: capture, preview: preview != nil, notice: notice, recordings: recordings, sections: derived.sections,
-            selected: derived.selected, playback: derived.selected.map { playback($0.recording) } ?? .none, update: update,
-            settings: settings, layout: layout, query: query, showsPreferences: showsPreferences, stats: stats,
-            apps: apps, calendar: calendar, summary: derived.summary, now: now)
+            selected: derived.selected, several: derived.several, playback: derived.selected.map { playback($0.recording) } ?? .none, update: update,
+            settings: settings, layout: shown, query: query, showsPreferences: showsPreferences, stats: stats,
+            apps: apps, calendar: calendar, summary: derived.summary, now: now, session: session)
     }
 
     /// The same from plain values, so a tool can list the words of any state.
     package static func labels(
         capture: CaptureState, preview: Bool, notice: RecorderModel.Notice?, recordings: [Recording],
-        sections: [ClipSection], selected: Clip?, playback: ClipPlayback, update: UpdateState?, settings: MenuSettings,
+        sections: [ClipSection], selected: Clip?, several: SeveralClips? = nil, playback: ClipPlayback, update: UpdateState?, settings: MenuSettings,
         layout: WorkspaceLayout, query: String, showsPreferences: Bool, stats: UsageStats, apps: [SessionContext.App]?,
-        calendar: Calendar, summary: String?, now: Date = Date()
+        calendar: Calendar, summary: String?, now: Date = Date(), session: SessionExport? = nil
     ) -> [String] {
         var lines = ["== toolbar"]
         lines += WorkspaceToolbar.labels(query: query, layout: layout, settings: settings, summary: summary)
@@ -406,7 +481,8 @@ package struct WorkspacePanel: View {
             lines.append("== sidebar")
             lines += WorkspaceSidebar.labels(
                 state: capture, update: update, settings: settings, stats: stats, apps: apps, calendar: calendar,
-                totalBytes: recordings.reduce(0) { $0 + $1.bytes }, preview: preview, showsPreferences: showsPreferences)
+                totalBytes: recordings.reduce(0) { $0 + $1.bytes }, preview: preview, showsPreferences: showsPreferences,
+                filteredApp: WorkspaceSearch.filteredApp(query, among: apps.map { Array($0.prefix(OverviewStrip.appCount)) }))
         } else {
             lines.append("== strip")
             lines += WorkspaceStrip.labels(state: capture, stats: stats, settings: settings)
@@ -414,11 +490,18 @@ package struct WorkspacePanel: View {
         lines.append("== clips")
         lines += WorkspaceClipsPane.labels(
             sections: sections, isLibraryEmpty: recordings.isEmpty, query: query, layout: settings.layout, notice: notice,
-            selected: selected?.recording.id, speed: settings.playSpeed)
+            selected: Set((several?.clips ?? [selected].compactMap { $0 }).map(\.recording.id)), speed: settings.playSpeed, session: session)
         if layout.showsInspector {
             lines.append("== inspector")
-            lines += ClipInspector.labels(clip: selected, playback: playback, speed: settings.playSpeed, now: now, calendar: calendar)
-        } else if layout.showsSelectionBar(hasSelection: selected != nil), let selected {
+            if let several {
+                lines += SeveralClipsInspector.labels(several: several, speed: settings.playSpeed, session: session, now: now, calendar: calendar)
+            } else {
+                lines += ClipInspector.labels(clip: selected, playback: playback, speed: settings.playSpeed, now: now, calendar: calendar)
+            }
+        } else if let several {
+            lines.append("== selection bar")
+            lines += SeveralClipsBar.labels(several: several, speed: settings.playSpeed, session: session)
+        } else if let selected {
             lines.append("== selection bar")
             lines += SelectionBar.labels(clip: selected, speed: settings.playSpeed)
         }

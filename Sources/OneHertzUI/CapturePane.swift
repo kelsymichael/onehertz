@@ -36,7 +36,7 @@ package struct LiveCapture {
 /// in any state.
 package struct CaptureState: Equatable {
     package enum Phase: Equatable {
-        case ready, starting, recording, saving
+        case ready, starting, recording, paused, saving
     }
 
     package var phase: Phase
@@ -76,7 +76,17 @@ package struct CaptureState: Equatable {
         return state
     }
 
-    package var isRecording: Bool { phase == .recording || phase == .saving }
+    /// A recording exists and is not closed: recording, paused or being saved.
+    package var isRecording: Bool { phase == .recording || phase == .paused || phase == .saving }
+    package var isPaused: Bool { phase == .paused }
+    /// Pause and Resume are offered while a recording runs or is paused.
+    package var offersPause: Bool { phase == .recording || phase == .paused }
+    package var pauseTitle: String { isPaused ? "Resume" : "Pause" }
+    package var pauseHelp: String {
+        isPaused
+            ? "Go on recording into the same clip"
+            : "Stop capturing for a while and keep this clip open. Nothing is recorded while paused."
+    }
     package var recordTitle: String { isRecording ? "Stop Capture" : "Record" }
     package var recordHelp: String { isRecording ? "Stop recording (⌘R)" : "Start recording (⌘R)" }
     package var choosesDisplay: Bool { !isRecording && canToggle && displays.count > 1 && display != nil }
@@ -90,6 +100,7 @@ package struct CaptureState: Equatable {
         case .ready: "Ready"
         case .starting: "Starting…"
         case .recording: "Recording"
+        case .paused: "Paused"
         case .saving: "Saving…"
         }
     }
@@ -147,11 +158,14 @@ struct CapturePane: View {
         VStack(alignment: .leading, spacing: 12) {
             header
             PreviewCard(state: state, image: preview, speed: settings.playSpeed)
-            Button(state.recordTitle) { actions.toggleRecording() }
-                .buttonStyle(RecordButtonStyle(isRecording: state.isRecording))
-                .disabled(!state.canToggle)
-                .keyboardShortcut("r", modifiers: .command)
-                .help(state.recordHelp)
+            HStack(spacing: 8) {
+                Button(state.recordTitle) { actions.toggleRecording() }
+                    .buttonStyle(RecordButtonStyle(isRecording: state.isRecording))
+                    .disabled(!state.canToggle)
+                    .keyboardShortcut("r", modifiers: .command)
+                    .help(state.recordHelp)
+                if state.offersPause { PauseButton(state: state, height: 36, action: actions.togglePause) }
+            }
             DisplayButton(state: state, choose: actions.chooseDisplay)
             VStack(alignment: .leading, spacing: 7) {
                 row("Every") {
@@ -264,7 +278,7 @@ struct CapturePane: View {
     private var dotColor: Color {
         switch state.phase {
         case .ready: .green
-        case .starting, .saving: .orange
+        case .starting, .saving, .paused: .orange
         case .recording: .red
         }
     }
@@ -273,6 +287,7 @@ struct CapturePane: View {
         var lines = ["header: OneHertz \(state.status); \(opensWindow ? "button: Open Window (help: \(windowHelp)); " : "")button: Preferences (⌘,)"]
         lines += PreviewCard.labels(state: state, speed: settings.playSpeed, hasImage: preview)
         lines.append("button: \(state.recordTitle)\(state.canToggle ? "" : " (dimmed)"); help: \(state.recordHelp)")
+        lines += PauseButton.labels(state: state)
         if state.choosesDisplay {
             lines.append("display picker (help: \(CaptureState.displayHelp)):")
             lines += state.displays.map { "  \($0.id == state.display?.id ? "✓" : " ") \($0.name)" }
@@ -300,7 +315,7 @@ struct PreviewCard: View {
     var body: some View {
         ZStack {
             Rectangle().fill(Palette.blank)
-            if state.isRecording || state.phase == .starting, let image {
+            if !state.isPaused, state.isRecording || state.phase == .starting, let image {
                 Image(decorative: image, scale: 1)
                     .resizable()
                     .aspectRatio(contentMode: .fill)
@@ -339,7 +354,7 @@ struct PreviewCard: View {
     private var liveDot: Color {
         switch state.phase {
         case .ready: .green
-        case .starting, .saving: .orange
+        case .starting, .saving, .paused: .orange
         case .recording: .red
         }
     }
@@ -349,6 +364,7 @@ struct PreviewCard: View {
         case .ready: "Ready"
         case .starting: "0:00"
         case .recording, .saving: Format.clock(state.elapsed)
+        case .paused: "Paused \(Format.clock(state.elapsed))"
         }
     }
 
@@ -357,14 +373,17 @@ struct PreviewCard: View {
     }
 
     static func spoken(state: CaptureState, speed: ShareExporter.Speed) -> String {
-        state.isRecording
+        state.isPaused
+            ? "Paused at \(Format.clock(state.elapsed)), \(state.video(at: speed))"
+            : state.isRecording
             ? "Recording for \(Format.clock(state.elapsed)), \(state.video(at: speed))"
             : "Ready to record \(state.display?.name ?? "the display"). An hour plays in \(MenuSettings.hourPlays(at: speed))."
     }
 
     static func labels(state: CaptureState, speed: ShareExporter.Speed, hasImage: Bool) -> [String] {
         let card = PreviewCard(state: state, image: nil, speed: speed)
-        let picture = state.isRecording ? (hasImage ? "newest frame" : "no frame yet") : "sketch of \(state.display?.name ?? "the display")"
+        let picture = state.isPaused ? "sketch of \(state.display?.name ?? "the display") (nothing is captured)"
+            : state.isRecording ? (hasImage ? "newest frame" : "no frame yet") : "sketch of \(state.display?.name ?? "the display")"
         return ["preview: \(card.leftText) | \(card.rightText) | \(picture)"]
     }
 }
@@ -465,6 +484,40 @@ struct DisplayButton: View {
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.card))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.edge))
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+}
+
+/// Pause, beside Stop Capture while a recording runs; Resume while it is paused. Pausing
+/// stops the capture and keeps the clip open, so one sitting with breaks is one clip.
+struct PauseButton: View {
+    let state: CaptureState
+    var height: CGFloat = 36
+    /// Only the icon, for the strip.
+    var isCompact = false
+    let action: @MainActor () -> Void
+
+    var body: some View {
+        Button { action() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: state.isPaused ? "play.fill" : "pause.fill").font(.paneFont(height > 30 ? 11 : 10))
+                if !isCompact { Text(state.pauseTitle).font(.paneFont(height > 30 ? 13 : 12, .semibold)).lineLimit(1).fixedSize() }
+            }
+            .foregroundStyle(state.isPaused ? Color.white : Color.primary)
+            .padding(.horizontal, isCompact ? 0 : 12)
+            .frame(minWidth: isCompact ? height + 4 : 0)
+            .frame(height: height)
+            .background(
+                RoundedRectangle(cornerRadius: height > 30 ? 10 : 8, style: .continuous)
+                    .fill(state.isPaused ? Color.orange : Palette.well))
+            .contentShape(RoundedRectangle(cornerRadius: height > 30 ? 10 : 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help(state.pauseHelp)
+        .accessibilityLabel(state.pauseTitle)
+    }
+
+    static func labels(state: CaptureState) -> [String] {
+        state.offersPause ? ["button: \(state.pauseTitle); help: \(state.pauseHelp)"] : []
     }
 }
 

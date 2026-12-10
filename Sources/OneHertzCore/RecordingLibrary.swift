@@ -162,6 +162,36 @@ public enum RecordingLibrary {
         }
     }
 
+    // MARK: Sessions
+
+    /// Where one copy made of several recordings goes: a folder beside the recordings. It
+    /// holds no master, so it is never listed as a recording.
+    public static let sessionsFolderName = "Sessions"
+
+    public static func sessionsFolder(in root: URL = standardRoot) -> URL {
+        root.appendingPathComponent(sessionsFolderName, isDirectory: true)
+    }
+
+    /// "session-2026-12-09_09-05-12-3-clips-1080p-120x.mp4": named for the first recording,
+    /// how many there are, and the copy's height and speed; "-2" and so on for another try.
+    public static func sessionName(first: String, clips: Int, speed: ShareExporter.Speed, height: Int, attempt: Int = 1) -> String {
+        let stem = "session-\(first)-\(clips)-\(clips == 1 ? "clip" : "clips")-\(height)p-\(speed.rawValue)x"
+        return attempt == 1 ? "\(stem).mp4" : "\(stem)-\(attempt).mp4"
+    }
+
+    /// The first free name for a session copy in `folder`. Nothing is created: an earlier
+    /// copy keeps its name, so a new one gets the next instead of replacing it.
+    public static func newSessionURL(
+        in folder: URL, first: String, clips: Int, speed: ShareExporter.Speed, height: Int
+    ) -> URL {
+        var attempt = 1
+        while true {
+            let url = folder.appendingPathComponent(sessionName(first: first, clips: clips, speed: speed, height: height, attempt: attempt))
+            if !FileManager.default.fileExists(atPath: url.path) { return url }
+            attempt += 1
+        }
+    }
+
     public static func copyName(_ kind: Copy.Kind, attempt: Int = 1) -> String {
         let (stem, type): (String, String)
         switch kind {

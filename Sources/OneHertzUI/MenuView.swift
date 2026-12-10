@@ -62,6 +62,7 @@ extension RecorderModel {
             case .idle: .ready
             case .starting: .starting
             case .recording: .recording
+            case .paused: .paused
             case .stopping: .saving
             }
         return CaptureState(
@@ -79,6 +80,8 @@ extension MenuActions {
     static func wired(to model: RecorderModel, host: MenuPanel.Host) -> MenuActions {
         var actions = MenuActions()
         actions.toggleRecording = { model.toggle() }
+        actions.togglePause = { model.togglePause() }
+        actions.makeSession = { model.makeSession($0) }
         actions.chooseDisplay = { model.chooseDisplay($0) }
         actions.play = { model.play($0, $1) }
         actions.make = { model.make($0, $1) }
@@ -117,11 +120,15 @@ extension MenuActions {
 /// panel without playing, recording or opening anything.
 package struct MenuActions {
     package var toggleRecording: @MainActor () -> Void = {}
+    /// Pause a running recording, or go on with a paused one.
+    package var togglePause: @MainActor () -> Void = {}
     package var chooseDisplay: @MainActor (UInt32) -> Void = { _ in }
     package var play: @MainActor (Recording, RecordingLibrary.Copy.Kind) -> Void = { _, _ in }
     /// Makes the copy of this kind without opening it, if there is none and none of this
     /// recording is being made. The workspace's Export.
     package var make: @MainActor (Recording, RecordingLibrary.Copy.Kind) -> Void = { _, _ in }
+    /// Makes one video of several recordings and shows it in Finder.
+    package var makeSession: @MainActor ([Recording]) -> Void = { _ in }
     package var reveal: @MainActor (Recording) -> Void = { _ in }
     /// Shows the recording's folder in Finder, selected, so the person can delete it there.
     /// OneHertz never deletes or moves a file itself.

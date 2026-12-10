@@ -109,4 +109,51 @@ import Testing
         #expect(first == OverviewDetails(stats: stats, apps: nil, calendar: calendar, style: .sidebar))
         #expect(first != OverviewDetails(stats: stats, apps: [], calendar: calendar, style: .sidebar))
     }
+
+    @Test func theOverviewComparesTheFilteredAppAndNotTheActionItself() {
+        let apps = [SessionContext.App(name: "Notes", seconds: 1500)]
+        func overview(_ filtered: String?, _ set: ((String) -> Void)?) -> OverviewDetails {
+            OverviewDetails(stats: stats, apps: apps, calendar: calendar, style: .sidebar, filteredApp: filtered, setFilter: set)
+        }
+        // A new closure every pass of the panel is still the same view.
+        #expect(overview(nil, { _ in }) == overview(nil, { _ in }))
+        #expect(overview(nil, { _ in }) != overview("Notes", { _ in }))
+        #expect(overview(nil, { _ in }) != overview(nil, nil))
+        #expect(OverviewApps.help("Notes", isFiltered: false) == "Show only the clips that used Notes")
+        let lines = OverviewDetails.sidebarLabels(stats: stats, apps: apps, calendar: calendar, filters: true, filteredApp: "Notes")
+        #expect(lines.last == "    button: Notes [filtering] (help: Show every clip again)")
+    }
+
+    // MARK: Pausing
+
+    @Test func pauseIsOfferedWhileRecordingAndResumeWhilePaused() {
+        func state(_ phase: CaptureState.Phase) -> CaptureState { CaptureState(phase: phase, elapsed: 754, frames: 754, display: display) }
+        #expect(!state(.ready).offersPause && !state(.starting).offersPause && !state(.saving).offersPause)
+        #expect(state(.recording).offersPause && state(.recording).pauseTitle == "Pause")
+        let paused = state(.paused)
+        #expect(paused.offersPause && paused.pauseTitle == "Resume" && paused.status == "Paused")
+        // A paused recording is still a recording: Stop Capture closes it, the display is fixed.
+        #expect(paused.isRecording && paused.recordTitle == "Stop Capture" && !paused.choosesDisplay)
+        #expect(PauseButton.labels(state: state(.ready)).isEmpty)
+        #expect(PauseButton.labels(state: paused) == ["button: Resume; help: Go on recording into the same clip"])
+    }
+
+    @Test func thePausedStateIsNamedWhereverTheRecordButtonIs() {
+        let paused = CaptureState(phase: .paused, elapsed: 754, frames: 754, display: display)
+        let sidebar = WorkspaceSidebar.labels(
+            state: paused, update: nil, settings: MenuSettings(), stats: stats, apps: nil, calendar: calendar, totalBytes: 0,
+            preview: false, showsPreferences: false)
+        #expect(sidebar.contains { $0.hasPrefix("header: OneHertz Paused") })
+        #expect(sidebar.contains { $0.hasPrefix("preview: Paused 12:34 |") && $0.contains("nothing is captured") })
+        #expect(sidebar.contains { $0.hasPrefix("button: Stop Capture (⌘R)") })
+        #expect(sidebar.contains { $0.hasPrefix("button: Resume;") })
+        let strip = WorkspaceStrip.labels(state: paused, stats: stats, settings: MenuSettings())
+        #expect(strip.contains { $0.hasPrefix("button: Resume;") } && strip.contains("state: Paused"))
+        let panel = CapturePane.labels(state: paused, update: nil, settings: MenuSettings(), preview: false)
+        #expect(panel.contains { $0.hasPrefix("button: Resume;") })
+        let recording = WorkspaceStrip.labels(
+            state: CaptureState(phase: .recording, display: display), stats: stats, settings: MenuSettings())
+        #expect(recording.contains { $0.hasPrefix("button: Pause;") })
+        #expect(MenuBarBadge.color(for: .paused) == .systemOrange)
+    }
 }

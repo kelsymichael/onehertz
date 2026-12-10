@@ -58,6 +58,11 @@ import Testing
         #expect(cache.derives == 1)
         #expect(cache.statsBuilds == 1)
         #expect(derived.selected?.recording.id == recordings[1].id)
+        // Several selected: the same pass, and no one clip.
+        selection.toggle(recordings[2])
+        let several = panel.derived(query: "", unfolded: [], selection: selection)
+        #expect(cache.derives == 1)
+        #expect(several.selected == nil && several.several?.clips.count == 2 && several.hasSelection)
         #expect(derived.sectionIDs.flatMap { $0 }.count == 3 && derived.visibleIDs.count == 3)
     }
 
@@ -164,6 +169,23 @@ import Testing
     }
 
     private func recordings() -> [Recording] { [recording("a")] }
+
+    @Test func aClipsAppsArrivingRunOnePassAndMakeNewSearchText() {
+        var apps: [String] = []
+        let cache = WorkspaceDerivedCache()
+        let panel = WorkspacePanel(
+            capture: CaptureState(phase: .saving), recordings: [recording("a"), recording("b")],
+            details: { _ in ClipDetails(context: "Notes · Draft", apps: apps) }, update: nil, settings: MenuSettings(),
+            initial: WorkspacePanel.Initial(query: "browser"), cache: cache, now: Self.start)
+        #expect(panel.derived().visible.isEmpty)
+        #expect(cache.derives == 1 && cache.bases == 1)
+        // The same line, and now the apps: a different stamp, so the search text is made again.
+        apps = ["Notes", "Browser"]
+        #expect(panel.derived().visible.count == 2)
+        #expect(cache.derives == 2 && cache.bases == 2)
+        _ = panel.derived()
+        #expect(cache.derives == 2 && cache.bases == 2)
+    }
 
     @Test func theCacheCountsOnlyDifferentKeys() {
         let cache = WorkspaceDerivedCache()

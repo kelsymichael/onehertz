@@ -10,7 +10,7 @@ import ServiceManagement
 @Observable
 package final class RecorderModel {
     enum Phase: Equatable {
-        case idle, starting, recording, stopping
+        case idle, starting, recording, paused, stopping
     }
 
     package struct Notice: Equatable {
@@ -123,11 +123,16 @@ package final class RecorderModel {
     private var recorder: ScreenRecorder?
     private var folder: SessionFolder?
     private var started: Date?
+    /// The pauses of the recording in progress, so `elapsed` counts recorded time only.
+    @ObservationIgnored private var pauses = PauseClock()
+    /// The pause or resume in flight: the next one waits for it.
+    @ObservationIgnored private var pauseStep: Task<Void, Never>?
     private var clock: Task<Void, Never>?
     /// Keeps App Nap from slowing the once-a-second tick while the window is closed.
     private var activity: NSObjectProtocol?
     /// The start or stop in flight. Quit waits for it.
     private var transition: Task<Void, Never>?
+    @ObservationIgnored private var isResuming = false
     /// An interruption that arrived while the recording was still starting.
     private var pendingInterruption: String?
     /// Playback copies being made.
@@ -135,6 +140,9 @@ package final class RecorderModel {
     /// How far each of them has got, 0 to 1. A re-timed copy takes milliseconds and never
     /// reports; a share copy decodes every frame and takes seconds.
     private var exportProgress: [ExportKey: Double] = [:]
+    /// The one video being made of several recordings, if any.
+    package private(set) var sessionExport: SessionExport?
+    @ObservationIgnored private var sessionTask: Task<Void, Never>?
     /// The time away found in each closed recording, by its id. A closed master never changes.
     private var measuredAway: [String: TimeAway] = [:]
     private var isMeasuringAway = false
@@ -152,6 +160,8 @@ package final class RecorderModel {
     private var contextLines: [String: String] = [:]
     /// The display each closed recording was made on, read with its context.
     private var displayNames: [String: String] = [:]
+    /// The apps each closed recording used, read with its context: names only.
+    private var usedApps: [String: [String]] = [:]
     /// Recordings whose context was read, even when it named nothing.
     @ObservationIgnored private var contextRead: Set<String> = []
     /// Clips that came into view and wait for their details, and those being read.
@@ -166,6 +176,7 @@ package final class RecorderModel {
     /// search over a long library redraws the window a few times, not once per recording.
     @ObservationIgnored private var pendingContext: [String: String] = [:]
     @ObservationIgnored private var pendingNames: [String: String] = [:]
+    @ObservationIgnored private var pendingApps: [String: [String]] = [:]
     @ObservationIgnored private var publishTimer: Task<Void, Never>?
     static let publishSeconds = 0.25
     /// How many times the context lines and display names were written: a test reads it.
@@ -311,7 +322,7 @@ package final class RecorderModel {
         onAttention?()
     }
 
-    package var isRecording: Bool { phase == .recording || phase == .stopping }
+    package var isRecording: Bool { phase == .recording || phase == .paused || phase == .stopping }
 
     /// Starts the public build's update checks (Sparkle). Does nothing in a dev build.
     package func startReleaseUpdates() {
@@ -323,8 +334,63 @@ package final class RecorderModel {
     func toggle() {
         switch phase {
         case .idle: startRecording()
-        case .recording: stopRecording()
+        case .recording, .paused: stopRecording()
         case .starting, .stopping: break
+        }
+    }
+
+    /// Pause for a recording that runs, Resume for one that is paused.
+    func togglePause() {
+        switch phase {
+        case .recording: pauseRecording()
+        case .paused: resumeRecording()
+        case .idle, .starting, .stopping: break
+        }
+    }
+
+    /// Stops capturing and keeps the clip open. The stop alarm stands down: no frame is
+    /// expected while paused, as while asleep.
+    private func pauseRecording() {
+        guard phase == .recording, let recorder else { return }
+        phase = .paused
+        pauses.pause(at: Date())
+        watch = nil
+        alerts.disarmStopAlarm()
+        alerts.armPauseReminders(pausedAt: Date())
+        livePreview = nil
+        let earlier = pauseStep
+        pauseStep = Task {
+            await earlier?.value
+            do {
+                try await recorder.pause()
+            } catch {
+                guard self.recorder === recorder else { return }
+                stopRecording(because: error.localizedDescription)
+            }
+        }
+    }
+
+    /// Starts capturing again into the same clip. When that cannot be done (the display is
+    /// gone or another size), the recording is closed and the person is told.
+    private func resumeRecording() {
+        guard phase == .paused, let recorder, let started, !isResuming else { return }
+        isResuming = true
+        let earlier = pauseStep
+        pauseStep = Task {
+            await earlier?.value
+            defer { isResuming = false }
+            do {
+                try await recorder.resume()
+                guard self.recorder === recorder, phase == .paused else { return }
+                pauses.resume(at: Date())
+                alerts.disarmPauseReminders()
+                watch = RecordingWatch(frames: recorder.progress().frames, at: Date())
+                alerts.armStopAlarm(after: RecordingWatch.alarmDelay, started: started)
+                phase = .recording
+            } catch {
+                guard self.recorder === recorder else { return }
+                stopRecording(because: RecordingAlertText.couldNotResume(error.localizedDescription))
+            }
         }
     }
 
@@ -343,7 +409,7 @@ package final class RecorderModel {
 
     func stopRecording(because reason: String? = nil) {
         switch phase {
-        case .recording:
+        case .recording, .paused:
             phase = .stopping
             transition = Task { await performStop(because: reason) }
         case .starting:
@@ -367,6 +433,7 @@ package final class RecorderModel {
             self.recorder = recorder
             self.folder = folder
             started = Date()
+            pauses = PauseClock()
             progress = ScreenRecorder.Progress()
             bytes = 0
             elapsed = 0
@@ -414,6 +481,7 @@ package final class RecorderModel {
         }
         // The movie is closed (or could not be): from here the app says what happened itself.
         alerts.disarmStopAlarm()
+        alerts.disarmPauseReminders()
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
         recorder = nil
@@ -436,7 +504,7 @@ package final class RecorderModel {
     private func update() {
         guard phase == .recording, let recorder, let folder, let started else { return }
         progress = recorder.progress()
-        elapsed = Date().timeIntervalSince(started)
+        elapsed = pauses.recorded(since: started, at: Date())
         switch watch?.saw(frames: progress.frames, at: Date()) {
         case .push: alerts.armStopAlarm(after: RecordingWatch.alarmDelay, started: started)
         case .stalled:
@@ -499,14 +567,15 @@ package final class RecorderModel {
     /// Closes the movie and finishes any playback copy before the app quits.
     package func finishBeforeQuit() async {
         while phase != .idle {
-            if phase == .recording { stopRecording() }
+            if phase == .recording || phase == .paused { stopRecording() }
             guard let transition else { break }
             await transition.value
         }
         for export in exports.values { await export.value }
+        await sessionTask?.value
     }
 
-    package var hasWorkInFlight: Bool { phase != .idle || !exports.isEmpty }
+    package var hasWorkInFlight: Bool { phase != .idle || !exports.isEmpty || sessionExport != nil }
 
     private static let permissionNotice = Notice(
         text: "OneHertz needs permission to record the screen. Allow OneHertz in System Settings › Privacy & Security, then quit OneHertz and open it again.",
@@ -536,6 +605,8 @@ package final class RecorderModel {
         displayNames = displayNames.filter { ids.contains($0.key) }
         pendingContext = pendingContext.filter { ids.contains($0.key) }
         pendingNames = pendingNames.filter { ids.contains($0.key) }
+        usedApps = usedApps.filter { ids.contains($0.key) }
+        pendingApps = pendingApps.filter { ids.contains($0.key) }
         copyURLs = Self.playableShareURLs(recordings)
         contextRead.formIntersection(ids)
         wanted.retain(ids)
@@ -565,7 +636,8 @@ package final class RecorderModel {
             return ClipDetails(displayName: recording.folder == folder ? recordedDisplay?.name : nil)
         }
         return ClipDetails(
-            picture: pictures[recording.id], context: contextLines[recording.id], displayName: displayNames[recording.id])
+            picture: pictures[recording.id], context: contextLines[recording.id], displayName: displayNames[recording.id],
+            apps: usedApps[recording.id] ?? [])
     }
 
     /// A clip came into view: read its picture and context if they are not in memory.
@@ -629,7 +701,7 @@ package final class RecorderModel {
             let knownDisplays = displays
             if needsPicture { pictureReads += 1; pictureReadOrder.append(id) } else if pictures[id] == nil { readingContextOnly.insert(id) }
             Task {
-                let (picture, context, displayName) = await Self.readDetails(
+                let (picture, context, displayName, apps) = await Self.readDetails(
                     of: recording, away: away, picture: needsPicture, context: needsContext, displays: knownDisplays)
                 reading.subtract([id])
                 readingContextOnly.subtract([id])
@@ -641,6 +713,7 @@ package final class RecorderModel {
                 if case .some(let line) = context {
                     contextRead.insert(id)
                     if let line { pendingContext[id] = line }
+                    if !apps.isEmpty { pendingApps[id] = apps }
                 }
                 if let displayName { pendingNames[id] = displayName }
                 if (needsPicture && picture == nil) || (needsContext && context == nil) {
@@ -651,7 +724,7 @@ package final class RecorderModel {
                 // for the others unless this was the last of them.
                 if needsPicture || (reading.isEmpty && wanted.isEmpty && wantedContext.isEmpty) {
                     publishContext()
-                } else if publishTimer == nil, !pendingContext.isEmpty || !pendingNames.isEmpty {
+                } else if publishTimer == nil, !pendingContext.isEmpty || !pendingNames.isEmpty || !pendingApps.isEmpty {
                     publishTimer = Task {
                         try? await Task.sleep(for: .seconds(Self.publishSeconds))
                         publishContext()
@@ -665,11 +738,13 @@ package final class RecorderModel {
     private func publishContext() {
         publishTimer?.cancel()
         publishTimer = nil
-        guard !pendingContext.isEmpty || !pendingNames.isEmpty else { return }
+        guard !pendingContext.isEmpty || !pendingNames.isEmpty || !pendingApps.isEmpty else { return }
         contextLines.merge(pendingContext) { _, new in new }
         displayNames.merge(pendingNames) { _, new in new }
+        usedApps.merge(pendingApps) { _, new in new }
         pendingContext = [:]
         pendingNames = [:]
+        pendingApps = [:]
         contextPublishes += 1
     }
 
@@ -687,20 +762,21 @@ package final class RecorderModel {
         return nil
     }
 
-    /// The picture, the context line and the display name, each nil when it could not be read.
-    /// The context is `.some(nil)` when the log was read but named nothing. The display name
-    /// comes with the context: both are small files, no frame is decoded.
+    /// The picture, the context line and the display name, each nil when it could not be read,
+    /// and the apps the recording used (`SessionContext.usedApps`, from the same read of the
+    /// log as the line). The context is `.some(nil)` when the log was read but named nothing.
+    /// The display name comes with the context: both are small files, no frame is decoded.
     nonisolated private static func readDetails(
         of recording: Recording, away: TimeAway?, picture: Bool, context: Bool, displays: [DisplayChoice]
-    ) async -> (CGImage?, String??, String?) {
+    ) async -> (CGImage?, String??, String?, [String]) {
         let second = Thumbnail.representativeSecond(frames: recording.summary?.frames ?? 0, away: away)
         let image = picture
             ? try? await Thumbnail.image(master: recording.folder.master, at: second, maxPixelSize: pictureSize)
             : nil
-        let line: String?? = context
-            ? (try? SessionContext.read(folder: recording.folder, away: away)).map { $0?.line }
-            : nil
-        return (image, line, context ? displayName(of: recording, displays: displays) : nil)
+        let read: SessionContext?? = context ? try? SessionContext.read(folder: recording.folder, away: away) : nil
+        let line: String?? = read.map { $0?.line }
+        let apps = (read ?? nil)?.usedApps ?? []
+        return (image, line, context ? displayName(of: recording, displays: displays) : nil, apps)
     }
 
     /// The name the display had when the recording was made: the one in `session.json`, else
@@ -885,6 +961,47 @@ package final class RecorderModel {
             exports[key] = nil
             exportProgress[key] = nil
             refresh()
+        }
+    }
+
+    /// Makes one share copy of several recordings, oldest first, at the chosen speed, as a
+    /// new file in the Sessions folder, and shows it in Finder. The recordings are only
+    /// read. One at a time; fewer than two closed recordings makes nothing.
+    func makeSession(_ recordings: [Recording]) {
+        let chosen = recordings.filter { !$0.isInProgress && $0.summary != nil && $0.folder != folder }
+            .sorted { ($0.created ?? .distantPast, $0.name) < ($1.created ?? .distantPast, $1.name) }
+        guard chosen.count >= 2, sessionExport == nil, !updater.isRestarting else { return }
+        let preset = ShareExporter.Preset(height: RecordingLibrary.Copy.Kind.standardHeight, speed: playSpeed)
+        let sessions = RecordingLibrary.sessionsFolder(in: root)
+        let known = measuredAway
+        sessionExport = SessionExport(recordings: Set(chosen.map(\.id)))
+        sessionTask = Task {
+            do {
+                try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+                var sources: [ShareExporter.Source] = []
+                for recording in chosen {
+                    let away: TimeAway
+                    if let measured = known[recording.id] {
+                        away = measured
+                    } else {
+                        away = (try? await TimeAway.measure(folder: recording.folder)) ?? TimeAway.none
+                    }
+                    sources.append(ShareExporter.Source(master: recording.folder.master, away: away))
+                }
+                let output = RecordingLibrary.newSessionURL(
+                    in: sessions, first: chosen[0].name, clips: chosen.count, speed: preset.speed, height: preset.height)
+                _ = try await ShareExporter.export(sources: sources, to: output, preset: preset) { fraction in
+                    Task { @MainActor in
+                        guard let now = self.sessionExport, fraction > now.fraction else { return }
+                        self.sessionExport?.fraction = fraction
+                    }
+                }
+                NSWorkspace.shared.activateFileViewerSelecting([output])
+            } catch {
+                notice = Notice(text: error.localizedDescription)
+            }
+            sessionExport = nil
+            sessionTask = nil
         }
     }
 

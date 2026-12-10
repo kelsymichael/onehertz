@@ -9,9 +9,12 @@ point is Hustl, which stores a PNG per second and encodes afterwards.
 - `swift build` builds the `OneHertzCore` library and the `hz` command.
 - `swift test` runs the unit tests (Swift Testing).
 - `swift run hz record --seconds 10 --out <new folder>` records the main display.
+  `--pause-at N --pause-for N` pauses it once on the way, to check pausing.
 - `swift run hz export <folder> --fps 60` makes a playback copy without re-encoding.
 - `swift run hz export <folder> --share` makes a small 1080p H.264 copy to share
   (`--speed 60|120|240|480`, `--height`, `--quality`).
+- `swift run hz session <folder> <folder>…` makes one share copy of several recordings, in
+  the order given, as a new file in `~/Movies/onehertz/Sessions/` (or `--out`).
 - `swift run hz recover <folder>` writes the `summary.json` a recording never got because
   it was not closed (the app quit, the Mac lost power). It reads the master, never writes it.
 - `script/build_app.sh [--run]` builds the dev menu-bar app ("OneHertz Dev", bundle id
@@ -34,7 +37,7 @@ point is Hustl, which stores a PNG per second and encodes afterwards.
   window (background drawn by `script/dmg_background.swift`, layout by a pinned dmgbuild
   run through `uvx`, which needs uv). `release.sh` calls it; run it alone to see a change.
 - `swift run OneHertzSnapshots <new folder>` draws the app's views offscreen (the menu panel's
-  scenes and the window's `workspace-*` scenes: all three layouts, no selection, a filter and
+  scenes and the window's `workspace-*` scenes: all three layouts, no selection, several clips selected, a filter, an app filter and
   a filter with no match, a recording, Preferences, an empty library, the list layout), in the light
   and dark appearance, into `full/` (PNGs) and `look/` (small JPEG review copies), and
   writes `labels.txt` with the text a person would read. It makes its own scratch library
@@ -96,6 +99,31 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   (`xf44`), stream colour space Display P3. The stream never writes: it keeps the newest
   frame, and a one-second tick writes whatever is newest. So the master has exactly one
   evenly spaced frame per second, and a still screen repeats its last frame.
+- Pause: `ScreenRecorder.pause()` stops the capture stream (nothing is captured, and macOS
+  shows no recording) and keeps the movie open; `resume()` starts a new stream into the
+  same master. The master holds no gap: `TickTimeline` lands the first frame after a pause
+  one second after the last before it, as across a sleep, so a pause shows only in
+  `context.jsonl`: `wall` jumps, and the first frame after it carries `paused`, the
+  seconds paused (the one place a pause's length is kept; it never leaves the
+  recording's folder). A stream the recorder stopped itself is kept as
+  `retired` so what it still reports is not taken for an interruption. `resume()` throws
+  when the display is gone or no longer the movie's size, and the recording stays paused
+  for `stop()` to close. A kill during a pause costs the seconds before it that were not
+  yet in a fragment. In the app, `RecorderModel.togglePause` (the `PauseButton` beside
+  Stop Capture in the sidebar, the strip and the menu-bar panel; no shortcut) moves between
+  `.recording` and `.paused`. Paused, the stop alarm is taken back and the watch is gone,
+  as before sleep, so 30 s without a frame stops nothing; Resume starts a new watch at the
+  frames saved so far and arms the alarm again. `PauseClock` keeps `elapsed` to recorded
+  time. A pause or resume waits for the one before it (`pauseStep`); a resume that fails
+  closes the recording with the reason. ⌘R and Stop Capture close a paused recording.
+  The menu-bar item's dot is orange (`MenuBarBadge.Dot.paused`) with the clock standing
+  still. A forgotten pause loses the same hours as a recording that stopped by itself, so
+  `armPauseReminders` schedules three notifications with macOS when a pause begins
+  (`PauseReminder.delays`: 10 minutes, half an hour, an hour; a fixed few, since nothing
+  could take back a repeating one after a kill), taken back at Resume and Stop. Whether
+  one reaches the screen has to be checked by hand: pause a recording in a built app and
+  wait ten minutes. Measurements:
+  `research/2026-12-09/pause-resume`.
 - Master: `master.mov`, hardware HEVC Main 4:4:4 10 at quality 0.75 (falls back to
   4:2:2 10, then Main, by probing the encoder), keyframe every 60 frames, no frame
   reordering, real-time timeline, written in 5-second fragments so a kill keeps all but
@@ -114,7 +142,9 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   title rather than asking the window server again). No typed text or URLs. Titles are logged by default so the
   maintainer can see later what a clip was about; they stay in the recording's folder on
   this Mac and never go into anything shared (a share copy is only the picture; a summary
-  for others names apps only). `ScreenRecorder.Options.logsWindowTitles` turns them off
+  for others names apps only). `SessionContext.usedApps` is which apps a recording used:
+  every app in front for 60 s or more (`usedSeconds`) and always the top app, so a clip
+  under a minute, or one spent hopping, still has one; names only. `ScreenRecorder.Options.logsWindowTitles` turns them off
   ("Log window titles" in Preferences). `SessionContext` sums a log per app and per window,
   leaving out the lock screen, OneHertz itself and idle of two minutes or more: `line`
   ("Figma · Menubar UI") for this Mac's own list, `shareableLine` (app names only) for
@@ -147,6 +177,34 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   encoder on the Mac. Faststart (`shouldOptimizeForNetworkUse`) stays off: it leaves a
   staging file as large as the movie beside every output. Measurements:
   `research/2026-11-30/share-export`.
+- Sessions: `ShareExporter.export(sources:)` makes one share copy of several recordings in
+  the order given (a copy of one recording is the same code with one source). A straight
+  cut at each join, nothing shown there; one speed throughout, the frame step running
+  across the joins; each recording's time away left out and marked as in its own copy.
+  The copy has the first recording's shape, and a recording of another shape
+  (`isSameShape`, 1 %) is fitted inside it with black bars (`AVVideoScalingModeResizeAspect`,
+  set only when a shape differs: with one shape the picture is stretched the last pixel to
+  the copy's even size, as before). Masters are only read; nothing is merged or appended.
+  The file goes to `RecordingLibrary.sessionsFolder` (`Sessions/` beside the recordings,
+  which holds no master and so is never listed as a recording), named by `sessionName`
+  for the first recording, the count, height and speed, with the next free number. In
+  the window a day's heading carries `SessionButton` ("Export as One Video") when
+  `SessionText.recordings` finds two or more closed recordings among the clips under it
+  (the filtered ones when a filter is on, folded short clips included, oldest first);
+  a list sorted by length or size has no days and so no button. `RecorderModel.makeSession`
+  makes the copy at `playSpeed`, one at a time (`sessionExport`, shown on the heading as
+  "Making one video… 40%"; it is not part of the derive key, so its progress re-derives
+  nothing), then shows the file in Finder. Clips are also picked by hand: a ⌘-click
+  adds or removes a clip and a ⇧-click selects from the last clicked clip to this one in
+  the order shown (`WorkspaceSelection`, a set of ids and the range's start; the keys are
+  read from the click's event in `WorkspacePanel.click`; no ⌘A). With two or more selected,
+  `SeveralClips` is what the inspector (`SeveralClipsInspector`) and the bar
+  (`SeveralClipsBar`) show in place of one clip's: "3 clips · 1 h 42 min", the speed, the
+  clips in the order the video plays them, and one "Export as One Video" that calls the
+  same `makeSession`; no player. A selected recording that is in progress, or has no
+  length to read, stays selected and is left out ("3 clips · 2 can be exported"), and
+  under two usable clips the button is off. It works across days and in a list sorted by
+  length or size. Sessions are not listed in the app.
 - Pictures: a recording's card shows `Thumbnail.image`, one frame of the master decoded by
   `AVAssetImageGenerator`, 640 px on its longer side unless asked otherwise, 8-bit Display
   P3. It asks for `Thumbnail.representativeSecond` (the middle of the longest stretch that
@@ -217,10 +275,21 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   `SelectionBar` under the clips takes the selected clip's speed, Export, Inspect and
   icons; with the sidebar hidden a compact `WorkspaceStrip` under the toolbar keeps Record
   and the state. The window opens at 1240 x 820 and its frame is autosaved as
-  `OneHertzWorkspace`. Its smallest width follows the columns shown: the centre column is
-  never under `WorkspaceMetrics.centreMinimumWidth` (440, one card of 200 plus margins), so
-  with the sidebar (258) and inspector (300) shown it is 998, with the sidebar only 698,
-  with neither 440; the height is 560. Nothing squeezes: the selection bar, the toolbar
+  `OneHertzWorkspace`. Its smallest size is 440 x 560 whatever is shown, and the panels
+  answer the width. The two kept settings are what the person wants; what is drawn is
+  `WorkspaceLayout.fitted(to:)` that width, so the centre column is never under
+  `WorkspaceMetrics.centreMinimumWidth` (440, one card of 200 plus margins): with the
+  sidebar (258) and inspector (300) both wanted, the inspector gives way under 998 (the
+  selection bar stands in) and the sidebar under 698 (the strip); wanted alone, the
+  inspector holds to 740. Widening brings back what was wanted, a resize writes no setting,
+  and a panel the person closed stays closed at any width. A toggle goes by what is drawn:
+  opening a panel the window has no room for grows the window to fit it, as a Finder window
+  does (`WindowReach.widen`; the left edge stays unless the screen ends, never wider than
+  the screen, nothing in full screen). The panel keeps the width only as the last breakpoint
+  passed (`WorkspaceLayout.step`), so a drag redraws it when a column comes or goes, not at
+  every point. `WorkspaceTypesTests` holds the fitting; the `workspace-fit-bar` and
+  `-fit-strip` scenes draw every column wanted one point under each breakpoint. Nothing
+  squeezes: the selection bar, the toolbar
   and the strip each step down through ordered arrangements in a `ViewThatFits`, widest
   first. The bar (`SelectionBar.Arrangement.ordered`) drops the metadata line, then turns
   the speed control into a menu, then Inspect and Export / Open into icons, and cuts only
@@ -230,11 +299,20 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   then "Stats & Display" becomes its icon. `WorkspaceResponsiveTests` holds the order and
   that the narrowest step of each fits the smallest centre column; the `workspace-w440` to
   `-w760`, `workspace-bar-min`, `-bar-900` and `-all-min` snapshot scenes draw them. In
-  the window a click selects a clip and a
+  the window a click selects a clip (⌘-click and ⇧-click select several, see Sessions) and a
   double-click plays its share copy; Escape clears a filter, then the selection. There is
   one share speed for every clip (`MenuSettings.playSpeed`, set from the bar or a tile).
   The inspector plays the share copy of that speed inline and makes one first when there is
-  none; it never plays the 1 fps master. Export is `RecorderModel.make`: it makes the copy
+  none; it never plays the 1 fps master. A clip's search text holds its `usedApps`
+  (`ClipDetails.apps`, read with its context line, in memory), so a filter by an app's name
+  finds every clip that used it, not only the ones it led. Each row of the overview's "Apps
+  in front" (the sidebar and the strip's popover; not the menu-bar panel, which has no
+  filter) is a button that sets the filter to the app's name, and the row whose name is
+  the whole filter (`WorkspaceSearch.filteredApp`) is marked and clears it. The row works
+  out the new filter from that compared value: `OverviewDetails` compares `filteredApp`
+  and never the `setFilter` closure. The filter is the ordinary text match, so "Code"
+  also finds Xcode, and a listed app that no clip had in front for a minute finds none.
+  Export is `RecorderModel.make`: it makes the copy
   and opens nothing, refuses while any copy of that recording is being made, and the
   button then reads "Open 120×" and plays it with `play`. The filter reads context only
   (`wantContext`, counted by `pictureReads`, never a thumbnail), and "Clear Filter" empties
@@ -268,7 +346,7 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   selection, hover, Preferences and a claim of the playing focus do not re-derive the clip
   list. `WorkspaceDerivedCache` holds the sorted clips, the day sections and the overview
   and runs again only for a new key: the recordings, one stamp per clip (picture, context,
-  display name, export kind and fraction), sort, primary, query, unfolded days, the start
+  display name, used apps, export kind and fraction), sort, primary, query, unfolded days, the start
   of today (not the moment) and the calendar (`selectionPreferencesAndPlayingStateRunNoPass`,
   `theKeyFollowsTheDayNotTheMoment`). Hover is local to the card (`pointerIsOver`). A search
   asks for every recording's context once, when the filter goes from empty to used, and

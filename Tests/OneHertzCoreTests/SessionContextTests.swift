@@ -250,3 +250,59 @@ private func samples(_ count: Int, _ app: (id: String, name: String), idle: Doub
     #expect(context.apps.map(\.seconds).reduce(0, +) == context.seconds)
     #expect(context.apps.count == 4 && context.windows.count == 12)
 }
+
+// MARK: Which apps a recording used
+
+private func context(_ apps: [(String, Int)]) -> SessionContext {
+    var frame = 0
+    var samples: [ContextSample] = []
+    for (name, seconds) in apps {
+        for _ in 0..<seconds {
+            samples.append(sample(frame, app: "com.example.\(name.lowercased())", name: name))
+            frame += 1
+        }
+    }
+    return SessionContext(samples: samples)
+}
+
+@Test func anAppCountsAsUsedFromOneMinuteInFront() {
+    #expect(SessionContext.usedSeconds == 60)
+    // 59 s is out, 60 s is in; most time first.
+    #expect(context([("Editor", 300), ("Browser", 60), ("Mail", 59)]).usedApps == ["Editor", "Browser"])
+    #expect(context([("Browser", 60), ("Editor", 61)]).usedApps == ["Editor", "Browser"])
+}
+
+@Test func theAppInFrontTheLongestAlwaysCounts() {
+    // A recording shorter than a minute still has its app, and only that one.
+    #expect(context([("Editor", 30), ("Browser", 12)]).usedApps == ["Editor"])
+    // So does a longer one spent hopping, where no app reaches the minute.
+    #expect(context([("Editor", 50), ("Browser", 45), ("Mail", 40)]).usedApps == ["Editor"])
+    #expect(SessionContext(apps: [], windows: [], seconds: 0).usedApps.isEmpty)
+}
+
+@Test func usedAppsAreNamesOnlyEachOnce() {
+    // Two apps with one name (a release and a beta, say) are one name to a person.
+    let twice = SessionContext(
+        apps: [
+            SessionContext.App(name: "Browser", bundleID: "com.example.browser", seconds: 200),
+            SessionContext.App(name: "Browser", bundleID: "com.example.browser.beta", seconds: 100),
+        ],
+        windows: [SessionContext.Window(app: "Browser", title: "A private page", seconds: 200)], seconds: 300)
+    #expect(twice.usedApps == ["Browser"])
+}
+
+// MARK: A pause in the log
+
+@Test func aPauseIsLoggedOnTheFirstFrameAfterItAndNowhereElse() throws {
+    let url = try Fixtures.newFolder().appendingPathComponent("context.jsonl")
+    let log = try ContextLog(url: url)
+    try log.record(frame: 0, at: 0, repeated: false)
+    try log.record(frame: 1, at: 1, repeated: false, paused: 1234.5)
+    try log.record(frame: 2, at: 2, repeated: false)
+    let decoded = try lines(of: url)
+    #expect(decoded[0]["paused"] == nil && decoded[2]["paused"] == nil)
+    #expect(decoded[1]["paused"] as? Double == 1234.5)
+    // The log with a pause in it still sums as before: the pause is no frame.
+    let context = try #require(try SessionContext.read(folder: SessionFolder(url: url.deletingLastPathComponent())))
+    #expect(context.seconds <= 3)
+}
