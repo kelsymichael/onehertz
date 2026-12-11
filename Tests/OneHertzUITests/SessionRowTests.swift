@@ -41,6 +41,126 @@ import Testing
 
     private var today: Date { Self.calendar.startOfDay(for: Self.now) }
 
+    // MARK: The strip of a video's clips
+
+    private func recording(_ name: String, frames: Int) -> Recording {
+        Recording(
+            folder: SessionFolder(url: URL(fileURLWithPath: "/made-up/\(name)")),
+            summary: ScreenRecorder.Summary(frames: frames, repeatedFrames: 0, droppedFrames: 0, seconds: Double(frames), bytes: 1000),
+            bytes: 1000, isInProgress: false, playable: [], created: SessionPlacement.date(named: name, calendar: Self.calendar))
+    }
+
+    @Test func theStripGivesEachClipItsShareOfTheVideoInPlayOrder() {
+        // Listed newest first; the video plays oldest first.
+        let clips = sections([recording(names[1], frames: 1800), recording(names[0], frames: 600)]).flatMap(\.clips)
+        let sequence = SeveralClips(clips).sequence(speed: .x60)
+        #expect(sequence.map(\.number) == [1, 2])
+        #expect(sequence.map(\.id) == [names[0], names[1]].map { name in clips.first { $0.recording.name == name }!.recording.id })
+        #expect(abs(sequence[0].fraction - 0.25) < 0.01 && abs(sequence[1].fraction - 0.75) < 0.01)
+        #expect(sequence[0].help.hasPrefix("1. ") && sequence[0].help.hasSuffix("25% of the video"))
+        let labels = SeveralClipsInspector.labels(several: SeveralClips(clips), speed: .x60, session: nil, now: Self.now, calendar: Self.calendar)
+        #expect(labels.contains("strip: 1 25% · 2 75%"))
+    }
+
+    @Test func thePreviewStartsAtTheFirstClipAndFollowsThePickedOneWhileItIsSelected() {
+        let clips = sections([recording(names[1], frames: 1800), recording(names[0], frames: 600)]).flatMap(\.clips)
+        let several = SeveralClips(clips)
+        let first = several.usable[0], second = several.usable[1]
+        #expect(first.recording.name == names[0])
+        #expect(SeveralClipsInspector.previewed(several, picked: nil)?.recording.id == first.recording.id)
+        #expect(SeveralClipsInspector.previewed(several, picked: second.recording.id)?.recording.id == second.recording.id)
+        // A picked clip that is no longer selected: the first again.
+        #expect(SeveralClipsInspector.previewed(several, picked: "gone")?.recording.id == first.recording.id)
+        #expect(SeveralClipsInspector.previewCaption(several, clip: second).hasPrefix("Clip 2 of 2 · "))
+        // With no copy the preview is a picture and offers to make none; with one it plays it.
+        let plain = SeveralClipsInspector.labels(several: several, speed: .x60, session: nil, now: Self.now, calendar: Self.calendar)
+        #expect(plain.contains { $0.hasPrefix("preview: Clip 1 of 2 · ") })
+        #expect(plain.contains("player: picture only"))
+        #expect(!plain.contains { $0.contains(InspectorPlayer.makeTitle(.x60)) })
+        let kind = RecordingLibrary.Copy.Kind.share(speed: .x60, height: RecordingLibrary.Copy.Kind.standardHeight)
+        let made = SeveralClipsInspector.labels(
+            several: several, speed: .x60, session: nil, now: Self.now, calendar: Self.calendar,
+            playback: { _ in ClipPlayback(url: URL(fileURLWithPath: "/made-up/share.mp4"), kind: kind) })
+        #expect(made.contains { $0.hasPrefix("player: plays the 60× copy") })
+    }
+
+    @Test func aSegmentIsNeverTooNarrowToSeeAndTheStripIsNeverOverfull() {
+        // A sliver keeps the minimum, and the others give up the room for it.
+        let fit = SeveralClips.widths([0.9, 0.001, 0.099], in: 200, spacing: 2, minimum: 4)
+        #expect(fit.widths[1] == 4)
+        #expect(abs(fit.widths.reduce(0, +) + fit.spacing * 2 - 200) < 0.001)
+        #expect(fit.widths[0] > fit.widths[2] && fit.widths[2] > 4)
+        // More clips than the minimum has room for: equal shares, no gaps.
+        let crowded = SeveralClips.widths(Array(repeating: 0.01, count: 100), in: 200, spacing: 2, minimum: 4)
+        #expect(crowded.spacing == 0 && crowded.widths.allSatisfy { abs($0 - 2) < 0.001 })
+        // Nothing to count: equal shares.
+        let unknown = SeveralClips.widths([0, 0], in: 102, spacing: 2, minimum: 4)
+        #expect(unknown.widths == [50, 50])
+        #expect(SeveralClips.widths([], in: 200).widths.isEmpty)
+    }
+
+    // MARK: The person's own play order
+
+    @Test func aDraggedOrderIsTheOrderTheVideoPlaysAndIsMade() {
+        let clips = sections([recording(names[0]), recording(names[1]), recording(names[2])]).flatMap(\.clips)
+        func id(_ name: String) -> Recording.ID { clips.first { $0.recording.name == name }!.recording.id }
+        let recorded = SeveralClips(clips)
+        #expect(recorded.usable.map(\.recording.name) == [names[2], names[0], names[1]])
+        #expect(!recorded.isCustomOrder && recorded.note == SeveralClips.orderNote)
+        // The last clip dragged to the top.
+        let order = recorded.moved(from: 2, to: 0)
+        #expect(order == [id(names[1]), id(names[2]), id(names[0])])
+        let mine = SeveralClips(clips, order: order)
+        #expect(mine.isCustomOrder && mine.note == SeveralClips.customOrderNote)
+        #expect(mine.recordings.map(\.name) == [names[1], names[2], names[0]])
+        #expect(mine.sequence(speed: .x60).map(\.id) == order)
+        #expect(mine.help(speed: .x60, session: nil).contains("in your order"))
+        // A video made in the recorded order is not this one; one made in this order is.
+        #expect(mine.existing(speed: .x60, in: [copy([names[2], names[0], names[1]])]) == nil)
+        #expect(mine.existing(speed: .x60, in: [copy([names[1], names[2], names[0]])]) != nil)
+        // Dragged back to the recorded order, it is no longer the person's.
+        #expect(!SeveralClips(clips, order: recorded.usable.map(\.recording.id)).isCustomOrder)
+        // A clip the order does not name follows the ones it does.
+        #expect(SeveralClips(clips, order: [id(names[1])]).usable.map(\.recording.name) == [names[1], names[2], names[0]])
+    }
+
+    @Test func theSelectionKeepsTheOrderThroughACommandClickAndLetsGoOnAPlainOne() {
+        let all = [recording(names[0]), recording(names[1]), recording(names[2])]
+        var selection = WorkspaceSelection(ids: all.map(\.id))
+        selection.reorder([all[2].id, all[0].id, all[1].id])
+        #expect(selection.order == [all[2].id, all[0].id, all[1].id])
+        selection.toggle(all[0])
+        #expect(selection.order == [all[2].id, all[1].id])
+        selection.reorder([])
+        #expect(selection.order.isEmpty)
+        selection.reorder([all[1].id, all[2].id])
+        selection.select(all[1])
+        #expect(selection.order.isEmpty)
+    }
+
+    @Test func aDraggedRowLandsWhereItIsDroppedAndTheOthersStandAside() {
+        let pitch = SeveralClipsInspector.rowPitch
+        #expect(SeveralClipsInspector.target(from: 0, offset: pitch * 1.6, count: 4) == 2)
+        #expect(SeveralClipsInspector.target(from: 3, offset: -pitch * 9, count: 4) == 0)
+        #expect(SeveralClipsInspector.target(from: 1, offset: pitch * 0.4, count: 4) == 1)
+        // Dragged down from 0 to 2: rows 1 and 2 move up, row 3 stays.
+        #expect((0..<4).map { SeveralClipsInspector.shift(index: $0, from: 0, target: 2) } == [0, -pitch, -pitch, 0])
+        // Dragged up from 3 to 1: rows 1 and 2 move down.
+        #expect((0..<4).map { SeveralClipsInspector.shift(index: $0, from: 3, target: 1) } == [0, pitch, pitch, 0])
+    }
+
+    @Test func aMadeVideosStripNeedsEveryClipStillListed() {
+        let listed = sections([recording(names[0]), recording(names[1])]).flatMap(\.clips)
+        let whole = copy([names[0], names[1]])
+        let wholeSources = SessionInspector.sources(of: whole, clips: listed, now: Self.now, calendar: Self.calendar)
+        #expect(SessionInspector.sequence(whole, wholeSources).map(\.number) == [1, 2])
+        #expect(wholeSources.allSatisfy { $0.clip != nil })
+        let partial = copy([names[0], names[1], "2026-12-08_07-00-00"])
+        let partialSources = SessionInspector.sources(of: partial, clips: listed, now: Self.now, calendar: Self.calendar)
+        #expect(SessionInspector.sequence(partial, partialSources).isEmpty)
+        #expect(partialSources.last?.clip == nil)
+    }
+
     // MARK: The inspector of a made video
 
     @Test func aMadeVideosInspectorGivesBothTimesAndItsClipsInPlayOrder() {
@@ -181,7 +301,7 @@ import Testing
             sessions: [gone], sections: kept, recordings: list, sort: .newest, filtering: false, calendar: Self.calendar)[today]?.count == 1)
     }
 
-    @Test func aSessionRowIsDrawnAtTheHeadOfItsDayInBothLayouts() {
+    @Test func aMadeVideoIsAMenuOnTheGridsHeadingAndNoRowInTheListTable() {
         let list = names.map(recording)
         let made = copy([names[0], names[1]], speed: 120)
         for layout in ClipLayout.allCases {
@@ -190,13 +310,33 @@ import Testing
             let lines = WorkspacePanel(
                 capture: CaptureState(phase: .ready), recordings: list, update: nil, settings: settings, sessions: [made],
                 now: Self.now, calendar: Self.calendar).labels
+            // The list layout is a plain table of clips: no day, no session row.
+            if layout == .list {
+                #expect(!lines.contains { $0.hasPrefix("day: ") || $0.contains("session: ") } && lines.contains { $0.hasPrefix("row: ") })
+                continue
+            }
             let day = lines.firstIndex { $0.hasPrefix("day: Today") }!
-            let row = lines.firstIndex { $0.hasPrefix("  session: One video · 2 clips · 10 sec · 120×") }!
             let firstClip = lines.firstIndex { $0.hasPrefix("clip:") }!
-            #expect(day < row && row < firstClip)
-            #expect(lines.contains("    button: Play (help: Play this video)"))
-            #expect(lines.contains("    button: Show in Finder (help: Show this video in Finder)"))
+            // On the heading, beside the button: no row between the timeline and the clips.
+            let menu = lines.firstIndex { $0.hasPrefix("  menu: 1 video (") }!
+            #expect(day < menu && menu < firstClip)
+            #expect(!lines.contains { $0.contains("session: ") })
+            #expect(lines[menu].contains("Show in Made Videos"))
         }
+    }
+
+    @Test func theHeadingsVideosMenuCountsAndNamesEachVideoNewestFirst() {
+        #expect(VideosMenu.title(count: 1) == "1 video" && VideosMenu.title(count: 5) == "5 videos")
+        let older = copy([names[0], names[1]], speed: 60, made: "2026-12-10_10-30-00")
+        let newer = copy([names[0], names[1], names[2]], speed: 120, made: "2026-12-10_13-28-00")
+        let title = VideosMenu.itemTitle(newer)
+        #expect(title.hasPrefix("Made Dec 10") && title.hasSuffix("3 clips · 10 sec · 120×"))
+        let line = VideosMenu.labelLine([newer, older])
+        #expect(line.hasPrefix("menu: 2 videos (Made Dec 10"))
+        #expect(line.hasSuffix("; \(VideosMenu.showTitle))") && VideosMenu.showTitle == "Show in Made Videos")
+        let newerAt = line.range(of: "120×")!.lowerBound
+        let olderAt = line.range(of: "2 clips")!.lowerBound
+        #expect(newerAt < olderAt)
     }
 
     @Test func aSessionRowGivesWhatIsKnownAndLeavesOutWhatIsNot() {

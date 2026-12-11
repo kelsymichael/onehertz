@@ -1,4 +1,5 @@
 import AppKit
+import OneHertzCore
 import SwiftUI
 
 /// The few fills the window draws itself, each with a light and a dark value. Everything
@@ -11,17 +12,13 @@ enum Palette {
     /// `pane` above also paints the menu-bar panel and stays as it is.
     /// The centre column behind the clips.
     static let canvas = adaptive(light: NSColor(white: 1, alpha: 1), dark: NSColor(white: 0.12, alpha: 1))
-    /// The sidebar on the left.
-    static let sidebar = adaptive(light: NSColor(srgbRed: 0.961, green: 0.961, blue: 0.969, alpha: 1), dark: NSColor(white: 0.15, alpha: 1))
-    /// The toolbar.
-    static let toolbar = adaptive(light: NSColor(srgbRed: 0.965, green: 0.965, blue: 0.969, alpha: 1), dark: NSColor(white: 0.16, alpha: 1))
-    /// The compact strip under the toolbar and the bottom selection bar.
+    /// Chrome where glass cannot draw (the snapshot tool's pictures): the header, the
+    /// sidebar, the selection bars. See `chrome(in:)`.
+    static let chrome = adaptive(light: NSColor(srgbRed: 0.945, green: 0.947, blue: 0.957, alpha: 1), dark: NSColor(white: 0.19, alpha: 1))
+    /// A day's surface in the clips.
     static let strip = adaptive(light: NSColor(srgbRed: 0.969, green: 0.973, blue: 0.98, alpha: 1), dark: NSColor(white: 0.155, alpha: 1))
-    /// The selection bar's own surface: clearly darker than the canvas in light, clearly
-    /// lighter in dark, so the bar reads as raised above the clips.
-    static let raisedBar = adaptive(light: NSColor(srgbRed: 0.918, green: 0.922, blue: 0.937, alpha: 1), dark: NSColor(white: 0.225, alpha: 1))
-    /// The bar's top edge.
-    static let raisedBarEdge = adaptive(light: NSColor(white: 0, alpha: 0.2), dark: NSColor(white: 1, alpha: 0.2))
+    /// A row lifted off its list during a drag.
+    static let lifted = adaptive(light: NSColor(srgbRed: 0.918, green: 0.922, blue: 0.937, alpha: 1), dark: NSColor(white: 0.225, alpha: 1))
     /// The inspector on the right.
     static let inspector = adaptive(light: NSColor(srgbRed: 0.973, green: 0.973, blue: 0.98, alpha: 1), dark: NSColor(white: 0.14, alpha: 1))
     /// A selected clip's ring and the fill behind a selected row.
@@ -39,9 +36,14 @@ enum Palette {
     static let well = adaptive(light: NSColor(white: 0, alpha: 0.065), dark: NSColor(white: 1, alpha: 0.1))
     /// The selected side of the grid/list switch.
     static let wellSelection = adaptive(light: .white, dark: NSColor(white: 1, alpha: 0.2))
-    /// A clip's share and folder buttons.
-    static let chip = adaptive(light: .white, dark: NSColor(white: 0.24, alpha: 1))
-    static let chipEdge = adaptive(light: NSColor(white: 0, alpha: 0.12), dark: NSColor(white: 1, alpha: 0.08))
+    /// The track's fill when pressed, and a quiet toggle that is on.
+    static let wellOn = adaptive(light: NSColor(white: 0, alpha: 0.12), dark: NSColor(white: 1, alpha: 0.18))
+    /// An ordinary button or menu: white on a light window, a lift on a dark one.
+    static let control = adaptive(light: .white, dark: NSColor(white: 1, alpha: 0.1))
+    /// The same over a picture, where a see-through fill would not read: solid.
+    static let controlOnPicture = adaptive(light: .white, dark: NSColor(white: 0.24, alpha: 1))
+    /// The one hairline around a control.
+    static let controlEdge = adaptive(light: NSColor(white: 0, alpha: 0.12), dark: NSColor(white: 1, alpha: 0.12))
     /// How long a copy plays: sky blue, darker on a light window.
     static let length = adaptive(
         light: NSColor(srgbRed: 0.008, green: 0.518, blue: 0.78, alpha: 1),
@@ -61,6 +63,19 @@ enum Palette {
         startPoint: .topLeading, endPoint: .bottomTrailing)
     /// A pill over a picture.
     static let pill = Color.black.opacity(0.55)
+
+    /// A project's dot: the system colours, so they follow the appearance.
+    static func project(_ colour: ProjectList.Colour) -> Color {
+        switch colour {
+        case .blue: Color(nsColor: .systemBlue)
+        case .purple: Color(nsColor: .systemPurple)
+        case .pink: Color(nsColor: .systemPink)
+        case .red: Color(nsColor: .systemRed)
+        case .orange: Color(nsColor: .systemOrange)
+        case .green: Color(nsColor: .systemGreen)
+        case .grey: Color(nsColor: .systemGray)
+        }
+    }
 
     static func adaptive(light: NSColor, dark: NSColor) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in

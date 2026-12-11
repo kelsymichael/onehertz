@@ -47,6 +47,9 @@ import Testing
         #expect(Action.choose(showsPreferences: false, searchFocused: false, hasChips: true) == .clearFilters)
         #expect(Action.choose(showsPreferences: false, searchFocused: true, hasChips: true) == .filterField)
         #expect(Action.choose(showsPreferences: true, searchFocused: false, hasChips: true) == .closePreferences)
+        // The title field being edited comes first, and is the only thing Escape then does.
+        #expect(Action.choose(showsPreferences: true, searchFocused: true, hasChips: true, titleFocused: true) == .titleField)
+        #expect(Action.choose(showsPreferences: false, searchFocused: false, titleFocused: true) == .titleField)
     }
 
     /// A key runs what was set last, whichever pass the button that sent it was made in.
@@ -80,7 +83,39 @@ import Testing
             }
             if name != "WorkspaceKeys.swift" && name != "WorkspacePanel.swift" { #expect(!text.contains("keys.handle"), "\(name)") }
         }
-        #expect(bound == 5)
+        // The toolbar's toggles (one line for both), ⌘F, ⌘R, ⌘, and ⌘Q, and the one line that binds ⌘1 to ⌘9.
+        #expect(bound == 6)
+    }
+
+    /// ⌘1 to ⌘3 are the library's fixed rows and ⌘4 on the projects in list order, nine
+    /// places at most; each row's help names its key and each is listed once.
+    @Test func theNumberKeysGoToTheLibrarysRowsThenTheProjects() {
+        let projects = (1...8).map { ProjectList.Project(id: "p\($0)", name: "Project \($0)", colour: .blue) }
+        #expect(LibraryScope.places(projects: []) == [.all, .favorites, .madeVideos])
+        let places = LibraryScope.places(projects: projects)
+        #expect(places.count == 9 && places[3] == .project("p1") && places[8] == .project("p6"))
+        #expect(LibraryScope.all.help(in: projects) == "Every recording, by day (⌘1)")
+        #expect(LibraryScope.madeVideos.keys(in: projects) == "⌘3")
+        #expect(LibraryScope.project("p6").keys(in: projects) == "⌘9")
+        // Past the ninth place a project has no key, and its help says nothing of one.
+        #expect(LibraryScope.project("p7").keys(in: projects) == nil)
+        #expect(LibraryScope.project("p7").help(in: projects) == LibraryScope.project("p7").help)
+        let bound = WorkspacePanel.shortcutLabels(canToggle: true, projects: Array(projects.prefix(2)))
+        #expect(bound.suffix(5) == ["shortcut: ⌘1 All Clips", "shortcut: ⌘2 Favorites", "shortcut: ⌘3 Made Videos", "shortcut: ⌘4 Project 1", "shortcut: ⌘5 Project 2"])
+        for number in 1...5 { #expect(bound.filter { $0.contains("⌘\(number) ") }.count == 1) }
+    }
+
+    /// A number key goes to its place and leaves open Preferences open: Escape, ⌘, and the
+    /// pane's own button are what close them.
+    @Test func aNumberKeyNeverClosesPreferences() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/OneHertzUI/WorkspacePanel.swift")
+        let text = try String(contentsOf: file, encoding: .utf8)
+        let parts = text.components(separatedBy: "case .place(let number):")
+        #expect(parts.count == 2)
+        let handler = try #require(parts.last?.components(separatedBy: "\n    }\n").first)
+        #expect(handler.contains("choose(places[number - 1])"))
+        #expect(!handler.contains("showsPreferences ="))
     }
 
     /// Escape is this window's only with no modifier, and not while text is being composed.

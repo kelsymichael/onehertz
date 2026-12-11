@@ -35,6 +35,10 @@ package final class RecorderModel {
     package private(set) var recordings: [Recording] = [] {
         didSet { recordingsByID = Dictionary(recordings.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) }
     }
+    /// The person's projects, read by `refresh()` from the newest list file.
+    package private(set) var projects = ProjectList(projects: [])
+    /// Why the last change to notes or projects was not saved, for the window to say; nil when it was.
+    package var notesFailure: String?
     /// The videos made of several recordings, newest first, read with the library by
     /// `refresh()` (one directory listing and a small JSON file each).
     package private(set) var sessions: [SessionCopy] = []
@@ -110,6 +114,24 @@ package final class RecorderModel {
     }
     var workspaceShowsInspector = true {
         didSet { defaults.set(workspaceShowsInspector, forKey: Keys.workspaceShowsInspector) }
+    }
+    /// The window's View menu, kept between launches: brief clips fold into one line, every
+    /// day but the first folds into a row, an open day shows its timeline.
+    var workspaceFoldsShortClips = true {
+        didSet { defaults.set(workspaceFoldsShortClips, forKey: Keys.workspaceFoldsShortClips) }
+    }
+    var workspaceCollapsesEarlierDays = false {
+        didSet { defaults.set(workspaceCollapsesEarlierDays, forKey: Keys.workspaceCollapsesEarlierDays) }
+    }
+    var workspaceShowsTimeline = true {
+        didSet { defaults.set(workspaceShowsTimeline, forKey: Keys.workspaceShowsTimeline) }
+    }
+    /// The library panel's two sections, each open or put away, kept between launches.
+    var workspaceCollapsesLibrary = false {
+        didSet { defaults.set(workspaceCollapsesLibrary, forKey: Keys.workspaceCollapsesLibrary) }
+    }
+    var workspaceCollapsesProjects = false {
+        didSet { defaults.set(workspaceCollapsesProjects, forKey: Keys.workspaceCollapsesProjects) }
     }
     /// A small picture of the newest captured frame while recording, a couple of seconds old
     /// at most. Nil at rest: the preview never keeps capture running.
@@ -244,6 +266,11 @@ package final class RecorderModel {
         static let overviewOpenInWindow = "overviewOpenInWindow"
         static let workspaceShowsSidebar = "workspaceShowsSidebar"
         static let workspaceShowsInspector = "workspaceShowsInspector"
+        static let workspaceFoldsShortClips = "workspaceFoldsShortClips"
+        static let workspaceCollapsesEarlierDays = "workspaceCollapsesEarlierDays"
+        static let workspaceShowsTimeline = "workspaceShowsTimeline"
+        static let workspaceCollapsesLibrary = "workspaceCollapsesLibrary"
+        static let workspaceCollapsesProjects = "workspaceCollapsesProjects"
         /// The folder name of the cut-off recording the person has been told about.
         static let reportedCutOff = "reportedCutOff"
     }
@@ -265,6 +292,11 @@ package final class RecorderModel {
         overviewOpenInWindow = defaults.bool(forKey: Keys.overviewOpenInWindow)
         if defaults.object(forKey: Keys.workspaceShowsSidebar) != nil { workspaceShowsSidebar = defaults.bool(forKey: Keys.workspaceShowsSidebar) }
         if defaults.object(forKey: Keys.workspaceShowsInspector) != nil { workspaceShowsInspector = defaults.bool(forKey: Keys.workspaceShowsInspector) }
+        if defaults.object(forKey: Keys.workspaceFoldsShortClips) != nil { workspaceFoldsShortClips = defaults.bool(forKey: Keys.workspaceFoldsShortClips) }
+        workspaceCollapsesEarlierDays = defaults.bool(forKey: Keys.workspaceCollapsesEarlierDays)
+        if defaults.object(forKey: Keys.workspaceShowsTimeline) != nil { workspaceShowsTimeline = defaults.bool(forKey: Keys.workspaceShowsTimeline) }
+        workspaceCollapsesLibrary = defaults.bool(forKey: Keys.workspaceCollapsesLibrary)
+        workspaceCollapsesProjects = defaults.bool(forKey: Keys.workspaceCollapsesProjects)
         updater.finishWork = { [weak self] in await self?.finishBeforeQuit() }
         releaseUpdater.isRecording = { [weak self] in self?.isRecording ?? false }
         screenObserver = NotificationCenter.default.addObserver(
@@ -599,6 +631,8 @@ package final class RecorderModel {
         if listed != recordings { recordings = listed }
         let madeSessions = RecordingLibrary.sessions(in: root)
         if madeSessions != sessions { sessions = madeSessions }
+        let listedProjects = RecordingLibrary.projects(in: root)
+        if listedProjects != projects { projects = listedProjects }
         let connected = Self.connectedDisplays()
         if connected != displays { displays = connected }
         let login = Self.currentLoginItem()
@@ -631,6 +665,67 @@ package final class RecorderModel {
         wantedWhileLive.formIntersection(ids)
         readDetails()
     }
+
+    // MARK: Notes and projects
+
+    /// Changes what the person noted about each recording: a new numbered notes file in its
+    /// folder, the whole state, then the list again. A change that changes nothing writes
+    /// nothing. Small files, written here on the main actor.
+    private func note(_ changed: [Recording], _ change: (inout ClipNotes) -> Void) {
+        var wrote = false
+        for recording in changed {
+            let old = recordingsByID[recording.id]?.notes ?? ClipNotes()
+            var new = old
+            change(&new)
+            new = ClipNotes(title: new.title, favorite: new.favorite, project: new.project)
+            guard (new.title, new.favorite, new.project) != (old.title, old.favorite, old.project) else { continue }
+            do {
+                try new.writeNew(in: recording.folder.url)
+                wrote = true
+                notesFailure = nil
+            } catch {
+                notesFailure = "The change to “\(recording.name)” could not be saved: \(error.localizedDescription)"
+            }
+        }
+        if wrote { refresh() }
+    }
+
+    /// The person's own title for a recording; nil or empty goes back to the automatic one.
+    package func setTitle(_ recording: Recording, _ title: String?) { note([recording]) { $0.title = title } }
+
+    package func setFavorite(_ changed: [Recording], _ favorite: Bool) { note(changed) { $0.favorite = favorite } }
+
+    /// Puts recordings in a project, by its id, or in none.
+    package func setProject(_ changed: [Recording], _ project: ProjectList.Project.ID?) { note(changed) { $0.project = project } }
+
+    /// Writes the project list as a new numbered file at the library's top level.
+    private func keep(_ list: ProjectList?) {
+        guard let list, list.projects != projects.projects else { return }
+        do {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try list.writeNew(in: root)
+            notesFailure = nil
+            refresh()
+        } catch {
+            notesFailure = "The project list could not be saved: \(error.localizedDescription)"
+        }
+    }
+
+    /// Makes a project and returns its id; nil for a name with nothing in it.
+    @discardableResult
+    package func newProject(named name: String, colour: ProjectList.Colour) -> ProjectList.Project.ID? {
+        let id = UUID().uuidString
+        guard let list = projects.adding(name: name, colour: colour, id: id) else { return nil }
+        keep(list)
+        return projects.project(id)?.id
+    }
+
+    package func renameProject(_ id: ProjectList.Project.ID, to name: String) { keep(projects.renaming(id, to: name)) }
+
+    package func recolourProject(_ id: ProjectList.Project.ID, to colour: ProjectList.Colour) { keep(projects.recolouring(id, to: colour)) }
+
+    /// Takes a project off the list. Its clips' notes are not touched: they show no project.
+    package func removeProject(_ id: ProjectList.Project.ID) { keep(projects.removing(id)) }
 
     /// Light, dark or the system's, for every window of this app, the menu-bar panel included.
     package func applyAppearance() {
@@ -845,7 +940,7 @@ package final class RecorderModel {
         return Recording(
             folder: recording.folder, summary: summary, bytes: recording.bytes, isInProgress: false,
             playable: recording.playable, created: recording.created, away: recording.away,
-            playableURLs: recording.playableURLs)
+            playableURLs: recording.playableURLs).with(notes: recording.notes)
     }
 
     /// Reads the length of recordings that were never closed (the app quit, the Mac lost
@@ -983,12 +1078,12 @@ package final class RecorderModel {
         }
     }
 
-    /// Makes one share copy of several recordings, oldest first, at the chosen speed, as a
+    /// Makes one share copy of several recordings, in the order given, at the chosen speed, as a
     /// new file in the Sessions folder, and shows it in Finder. The recordings are only
     /// read. One at a time; fewer than two closed recordings makes nothing.
     func makeSession(_ recordings: [Recording]) {
+        // In the order given: oldest first from a day's button, the person's own from the inspector.
         let chosen = recordings.filter { !$0.isInProgress && $0.summary != nil && $0.folder != folder }
-            .sorted { ($0.created ?? .distantPast, $0.name) < ($1.created ?? .distantPast, $1.name) }
         guard chosen.count >= 2, sessionExport == nil, !updater.isRestarting else { return }
         let preset = ShareExporter.Preset(height: RecordingLibrary.Copy.Kind.standardHeight, speed: playSpeed)
         let sessions = RecordingLibrary.sessionsFolder(in: root)
@@ -1144,7 +1239,10 @@ package final class RecorderModel {
         MenuSettings(
             playSpeed: playSpeed, loginItem: loginItem,
             checksAutomatically: releaseUpdater.isAvailable ? releaseUpdater.checksAutomatically : nil,
-            appearance: appearance, logsWindowTitles: logsWindowTitles, layout: clipLayout, sort: clipSort, presence: presence)
+            appearance: appearance, logsWindowTitles: logsWindowTitles, layout: clipLayout, sort: clipSort, presence: presence,
+            foldsShortClips: workspaceFoldsShortClips, collapsesEarlierDays: workspaceCollapsesEarlierDays,
+            showsDayTimeline: workspaceShowsTimeline,
+            collapsesLibrary: workspaceCollapsesLibrary, collapsesProjects: workspaceCollapsesProjects)
     }
 
     /// Opens OneHertz when the person logs in, through macOS's login items. macOS may ask

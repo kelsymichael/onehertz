@@ -111,7 +111,19 @@ enum Snapshots {
 
         // The panel with made-up recordings: enough clips to scroll, one under the pointer,
         // two displays to choose from, pictures and context for each.
-        let list = madeUpRecordings()
+        // Two of them carry notes: a favorite with the person's title, and a favorite without one.
+        var noted = madeUpRecordings()
+        // Three made-up projects; four of the clips are in one.
+        let projects = [
+            ProjectList.Project(id: "snapshot-menu-bar", name: "Menu bar", colour: .green),
+            ProjectList.Project(id: "snapshot-website", name: "Website", colour: .purple),
+            ProjectList.Project(id: "snapshot-experiments", name: "Experiments", colour: .orange),
+        ]
+        noted[1] = noted[1].with(notes: ClipNotes(title: "Menu bar pass", favorite: true, project: projects[0].id))
+        noted[2] = noted[2].with(notes: ClipNotes(project: projects[0].id))
+        noted[3] = noted[3].with(notes: ClipNotes(favorite: true, project: projects[1].id))
+        noted[4] = noted[4].with(notes: ClipNotes(project: projects[0].id))
+        let list = noted
         let displays = [DisplayChoice(id: 1, name: "Built-in Display"), DisplayChoice(id: 2, name: "Studio Display")]
         let ready = CaptureState(phase: .ready, displays: displays, display: displays[0])
         let details = madeUpDetails(for: list)
@@ -227,8 +239,8 @@ enum Snapshots {
             labels: badges.map { "item: \($0.text); VoiceOver: \($0.spoken)" }))
 
         // The workspace window in its three layouts, the second clip selected: every column,
-        // the inspector hidden (the selection bar under the clips), the sidebar hidden too
-        // (the compact strip under the toolbar).
+        // the inspector hidden (the selection bar under the clips), the library panel hidden too.
+        // The capture controls are in the header of each.
         let workspaceSettings = MenuSettings(playSpeed: .x120, loginItem: .on, checksAutomatically: true)
         let layouts: [(String, WorkspaceLayout)] = [
             ("workspace-all", WorkspaceLayout(showsSidebar: true, showsInspector: true)),
@@ -242,7 +254,8 @@ enum Snapshots {
             notice: RecorderModel.Notice? = nil, preview: CGImage? = nil, now: Date = today,
             width: CGFloat = WorkspaceMetrics.defaultWidth, height: CGFloat = WorkspaceMetrics.defaultHeight,
             exporting: @escaping (Recording) -> (kind: RecordingLibrary.Copy.Kind, fraction: Double)? = { _ in nil },
-            apps: [SessionContext.App]? = nil, session: SessionExport? = nil, sessions: [SessionCopy] = []
+            apps: [SessionContext.App]? = nil, session: SessionExport? = nil, sessions: [SessionCopy] = [],
+            projects: [ProjectList.Project] = projects
         ) {
             var initial = initial
             initial.width = width
@@ -250,7 +263,7 @@ enum Snapshots {
                 capture: capture, preview: preview, livePicture: preview.map { image in { _ in image } }, notice: notice,
                 recordings: recordings, details: details,
                 exporting: exporting, update: UpdateState(status: .upToDate),
-                settings: settings, layout: layout, initial: initial, apps: apps, session: session, sessions: sessions, now: now)
+                settings: settings, layout: layout, initial: initial, projects: projects, apps: apps, session: session, sessions: sessions, now: now)
             scenes.append(Scene(
                 name: name,
                 view: AnyView(workspace.frame(width: width, height: height)),
@@ -261,6 +274,17 @@ enum Snapshots {
         // The states around the three layouts: nothing selected, a filter that matches, one
         // that matches nothing, a recording in progress, Preferences, a first launch, the list.
         workspaceScene("workspace-none", initial: WorkspacePanel.Initial())
+        // Every day open, each with its timeline; and the same in the smallest window, where a closed day's row steps down.
+        workspaceScene("workspace-days-open", initial: WorkspacePanel.Initial(selected: list[1].id, opensEveryDay: true))
+        workspaceScene("workspace-days-w440", layout: WorkspaceLayout(showsSidebar: false, showsInspector: false), initial: WorkspacePanel.Initial(), width: 440, height: 700)
+        // The View menu's options: earlier days folded into rows, a day's short clips shown after its cards, no timelines.
+        var collapsedSettings = workspaceSettings
+        collapsedSettings.collapsesEarlierDays = true
+        workspaceScene("workspace-days-collapsed", settings: collapsedSettings, initial: WorkspacePanel.Initial())
+        workspaceScene("workspace-short-shown", initial: WorkspacePanel.Initial(unfoldsEveryDay: true))
+        var noTimelineSettings = workspaceSettings
+        noTimelineSettings.showsDayTimeline = false
+        workspaceScene("workspace-no-timeline", settings: noTimelineSettings, initial: WorkspacePanel.Initial())
         workspaceScene("workspace-unfolded", initial: WorkspacePanel.Initial(selected: list[1].id, unfoldsEveryDay: true))
         workspaceScene("workspace-none-bar", layout: WorkspaceLayout(showsInspector: false), initial: WorkspacePanel.Initial())
         workspaceScene("workspace-filter", initial: WorkspacePanel.Initial(selected: list[1].id, query: "figma"))
@@ -358,6 +382,15 @@ enum Snapshots {
         // A made video selected: the inspector is about it, with both of its times.
         workspaceScene("workspace-video-selected", initial: WorkspacePanel.Initial(selectedSession: madeVideos[0].id), sessions: madeVideos)
         workspaceScene("workspace-videos-list", settings: listSettings, initial: WorkspacePanel.Initial(), sessions: madeVideos)
+        // The library panel's "Made Videos": the videos alone in the centre, one selected;
+        // the same with none made; and in the smallest window.
+        workspaceScene(
+            "workspace-made-videos", initial: WorkspacePanel.Initial(selectedSession: madeVideos[0].id, scope: .madeVideos),
+            sessions: madeVideos)
+        workspaceScene("workspace-made-videos-none", initial: WorkspacePanel.Initial(scope: .madeVideos))
+        workspaceScene(
+            "workspace-made-videos-w440", layout: WorkspaceLayout(showsSidebar: false, showsInspector: false),
+            initial: WorkspacePanel.Initial(scope: .madeVideos), width: 440, height: 600, sessions: madeVideos)
         workspaceScene(
             "workspace-videos-w440", layout: WorkspaceLayout(showsSidebar: false, showsInspector: false),
             initial: WorkspacePanel.Initial(), width: 440, height: 700, sessions: madeVideos)
@@ -368,12 +401,52 @@ enum Snapshots {
                 text: "OneHertz needs permission to record the screen. Allow OneHertz in System Settings › Privacy & Security, then quit OneHertz and open it again.",
                 needsPermission: true))
         workspaceScene("workspace-list", settings: listSettings, initial: WorkspacePanel.Initial(selected: list[1].id, hovered: list[2].id))
+        // The list layout is a table: every clip a row, narrowest centre column, sorted by length.
+        workspaceScene(
+            "workspace-table-w440", layout: WorkspaceLayout(showsSidebar: false, showsInspector: false), settings: listSettings,
+            initial: WorkspacePanel.Initial(selected: list[1].id), width: 440, height: 700)
+        workspaceScene(
+            "workspace-table-sorted", layout: WorkspaceLayout(showsSidebar: false, showsInspector: false),
+            settings: MenuSettings(playSpeed: .x120, loginItem: .on, checksAutomatically: true, layout: .list, sort: .longest),
+            initial: WorkspacePanel.Initial(selected: list[1].id, hovered: list[2].id), width: 900, height: 700)
+
+        // Favorites: the library panel's second row, the clips narrowed to the ones marked to
+        // keep (grid and table), none marked yet, and a favorite selected with its title field.
+        workspaceScene("workspace-favorites", initial: WorkspacePanel.Initial(scope: .favorites))
+        workspaceScene(
+            "workspace-favorites-empty", recordings: list.map { $0.with(notes: nil) }, initial: WorkspacePanel.Initial(scope: .favorites))
+        workspaceScene("workspace-favorite-inspector", initial: WorkspacePanel.Initial(selected: list[1].id))
+        workspaceScene("workspace-favorites-table", settings: listSettings, initial: WorkspacePanel.Initial(scope: .favorites))
+
+        // Projects: the library panel's section, one project's clips (grid and table), a project
+        // with no clip, and a clip in a project selected with its Project menu. The sheet for
+        // a new or a renamed project is drawn alone; a presented sheet cannot be drawn offscreen.
+        workspaceScene("workspace-project", initial: WorkspacePanel.Initial(scope: .project(projects[0].id)))
+        workspaceScene("workspace-project-empty", initial: WorkspacePanel.Initial(scope: .project(projects[2].id)))
+        workspaceScene("workspace-project-inspector", initial: WorkspacePanel.Initial(selected: list[1].id, scope: .project(projects[0].id)))
+        // The library panel's sections put away: Projects alone, then both.
+        var projectsAway = workspaceSettings
+        projectsAway.collapsesProjects = true
+        workspaceScene("workspace-sidebar-projects-closed", settings: projectsAway, initial: WorkspacePanel.Initial())
+        var bothAway = projectsAway
+        bothAway.collapsesLibrary = true
+        workspaceScene("workspace-sidebar-closed", settings: bothAway, initial: WorkspacePanel.Initial())
+        workspaceScene("workspace-project-table", settings: listSettings, initial: WorkspacePanel.Initial(scope: .project(projects[0].id)))
+        scenes.append(Scene(
+            name: "project-sheet", view: AnyView(ProjectSheet(mode: .new, confirm: { _, _ in }, cancel: {}).background(Color(nsColor: .windowBackgroundColor))),
+            labels: ProjectSheet.labels(mode: .new)))
+        scenes.append(Scene(
+            name: "project-sheet-rename",
+            view: AnyView(ProjectSheet(mode: .edit(projects[1]), confirm: { _, _ in }, cancel: {}).background(Color(nsColor: .windowBackgroundColor))),
+            labels: ProjectSheet.labels(mode: .edit(projects[1]))))
 
         // Several clips selected by hand: the inspector's summary and "Export as One Video",
         // the bar that stands in for it (at the smallest window too), a selection with a
         // recording in progress (left out), and the video being made.
         let several = WorkspacePanel.Initial(selectedSeveral: [list[1].id, list[2].id, list[4].id])
         workspaceScene("workspace-several", initial: several)
+        // Six clips: the strip's segments by length, and the list's pictures.
+        workspaceScene("workspace-several-six", initial: WorkspacePanel.Initial(selectedSeveral: list.prefix(7).dropFirst().map(\.id)))
         workspaceScene("workspace-several-bar", layout: WorkspaceLayout(showsSidebar: true, showsInspector: false), initial: several)
         workspaceScene(
             "workspace-several-min", layout: WorkspaceLayout(showsSidebar: false, showsInspector: false), initial: several,
@@ -399,9 +472,18 @@ enum Snapshots {
         workspaceScene("workspace-bar-900", layout: barOnly, width: 900, height: 600)
         workspaceScene("workspace-all-min", width: WorkspaceMetrics.everyColumnWidth, height: 600)
         // Every column wanted in a window with no room for them: one point under each
-        // breakpoint, the inspector gives way to the bar, then the sidebar to the strip.
+        // breakpoint, the inspector gives way to the bar, then the library panel goes.
         workspaceScene("workspace-fit-bar", width: WorkspaceMetrics.everyColumnWidth - 1, height: 600)
         workspaceScene("workspace-fit-strip", width: barMinimum - 1, height: 600)
+        // The header: the capture controls in the toolbar's row at the width that takes them
+        // and a row of their own one point under it, at rest, recording and paused; and a
+        // recording in the smallest window, where the row is at its narrowest.
+        let oneRow = WorkspaceMetrics.oneRowHeaderWidth
+        for (name, state) in [("ready", ready), ("recording", recording), ("paused", paused)] {
+            workspaceScene("workspace-header-one-row-\(name)", capture: state, width: oneRow, height: 600)
+            workspaceScene("workspace-header-two-rows-\(name)", capture: state, width: oneRow - 1, height: 600)
+            workspaceScene("workspace-header-w440-\(name)", layout: compact, capture: state, width: minimum, height: 600)
+        }
         return scenes
     }
 
@@ -531,7 +613,9 @@ enum Snapshots {
     enum SnapshotError: Error { case noBitmap, noImage }
 
     static func render(_ view: AnyView, appearance name: NSAppearance.Name) async throws -> NSBitmapImageRep {
-        let host = NSHostingView(rootView: view.background(Color(nsColor: .windowBackgroundColor)))
+        let host = NSHostingView(
+            // Glass does not draw offscreen: chrome shows its flat stand-in.
+            rootView: view.environment(\.flatChrome, true).background(Color(nsColor: .windowBackgroundColor)))
         host.appearance = NSAppearance(named: name)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: width, height: 400), styleMask: [.titled], backing: .buffered, defer: false)

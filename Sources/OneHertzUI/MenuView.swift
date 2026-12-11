@@ -101,6 +101,18 @@ extension MenuActions {
         }
         actions.setShowsSidebar = { model.workspaceShowsSidebar = $0 }
         actions.setShowsInspector = { model.workspaceShowsInspector = $0 }
+        actions.setFoldsShortClips = { model.workspaceFoldsShortClips = $0 }
+        actions.setCollapsesEarlierDays = { model.workspaceCollapsesEarlierDays = $0 }
+        actions.setShowsDayTimeline = { model.workspaceShowsTimeline = $0 }
+        actions.setCollapsesLibrary = { model.workspaceCollapsesLibrary = $0 }
+        actions.setCollapsesProjects = { model.workspaceCollapsesProjects = $0 }
+        actions.setTitle = { model.setTitle($0, $1) }
+        actions.setFavorite = { model.setFavorite($0, $1) }
+        actions.setProject = { model.setProject($0, $1) }
+        actions.newProject = { model.newProject(named: $0, colour: $1) }
+        actions.renameProject = { model.renameProject($0, to: $1) }
+        actions.recolourProject = { model.recolourProject($0, to: $1) }
+        actions.removeProject = { model.removeProject($0) }
         actions.quit = { NSApplication.shared.terminate(nil) }
         actions.openScreenRecordingSettings = { model.openScreenRecordingSettings() }
         actions.dismissNotice = { model.dismissNotice() }
@@ -169,6 +181,24 @@ package struct MenuActions {
     /// The workspace's sidebar and inspector shown or hidden (kept between launches).
     package var setShowsSidebar: @MainActor (Bool) -> Void = { _ in }
     package var setShowsInspector: @MainActor (Bool) -> Void = { _ in }
+    /// The window's View menu (kept between launches).
+    package var setFoldsShortClips: @MainActor (Bool) -> Void = { _ in }
+    package var setCollapsesEarlierDays: @MainActor (Bool) -> Void = { _ in }
+    package var setShowsDayTimeline: @MainActor (Bool) -> Void = { _ in }
+    /// The library panel's sections, open or put away (kept between launches).
+    package var setCollapsesLibrary: @MainActor (Bool) -> Void = { _ in }
+    package var setCollapsesProjects: @MainActor (Bool) -> Void = { _ in }
+    /// The person's own title for a recording (nil: back to the automatic line), and whether
+    /// these recordings are favorites. Each change is a new notes file in the recording's folder.
+    package var setTitle: @MainActor (Recording, String?) -> Void = { _, _ in }
+    package var setFavorite: @MainActor ([Recording], Bool) -> Void = { _, _ in }
+    /// Puts recordings in a project (by its id) or in none; makes, renames, recolours and
+    /// takes off a project. Each change is a new file; a removed project's clips are kept.
+    package var setProject: @MainActor ([Recording], String?) -> Void = { _, _ in }
+    package var newProject: @MainActor (String, ProjectList.Colour) -> String? = { _, _ in nil }
+    package var renameProject: @MainActor (String, String) -> Void = { _, _ in }
+    package var recolourProject: @MainActor (String, ProjectList.Colour) -> Void = { _, _ in }
+    package var removeProject: @MainActor (String) -> Void = { _ in }
     package var update = UpdateActions()
 
     package init() {}
@@ -434,18 +464,13 @@ struct ClipsPane: View {
             .pickerStyle(.inline)
             .labelsHidden()
         } label: {
-            Text(short ? WorkspaceText.speedName(speed) : Self.speedLabel(speed))
-                .font(.caption.weight(.medium))
-                .monospacedDigit()
-                .lineLimit(1)
-                .contentShape(Rectangle())
-                .accessibilityLabel(Self.speedLabel(speed))
+            MenuFace(kind: .bare, tint: speed == .x60 ? .secondary : Palette.length, padding: 6) {
+                Text(short ? WorkspaceText.speedName(speed) : Self.speedLabel(speed)).monospacedDigit()
+            }
+            .accessibilityLabel(Self.speedLabel(speed))
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
+        .controlMenu()
         .fixedSize()
-        .foregroundStyle(speed == .x60 ? Color.secondary : Palette.length)
         .help("\(Self.speedHelp) \(MenuSettings.hourPlays(at: speed))")
     }
 
@@ -455,17 +480,13 @@ struct ClipsPane: View {
     /// ("128 · 12.34 GB"). Nothing is squeezed.
     private var header: some View {
         // The fixed controls (and ⌘I) are made once; only what is around them steps down.
-        let controls = HStack(spacing: 10) {
+        let controls = HStack(spacing: 4) {
             Button {
                 actions.setShowsOverview(!showsOverview)
             } label: {
                 Image(systemName: "chart.bar.xaxis")
-                    .font(.caption.weight(.semibold))
-                    .frame(width: 24, height: 20)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(showsOverview ? Palette.length : Color.secondary)
+            .buttonStyle(.controlIcon(.bare, isOn: showsOverview, tint: showsOverview ? Palette.length : nil))
             .keyboardShortcut("i", modifiers: .command)
             .help(showsOverview ? OverviewStrip.closeHelp : Self.overviewHelp)
             .accessibilityLabel(OverviewStrip.title)
@@ -478,17 +499,16 @@ struct ClipsPane: View {
                 .pickerStyle(.inline)
                 .labelsHidden()
             } label: {
-                Image(systemName: "arrow.up.arrow.down")
-                    .font(.caption.weight(.semibold))
-                    .frame(width: 24, height: 20)
-                    .contentShape(Rectangle())
-                    .accessibilityLabel(Self.sortHelp)
+                MenuFace(
+                    kind: .bare, width: ControlHeight.regular.points, tint: sort == .newest ? .secondary : Palette.length,
+                    showsChevron: false
+                ) {
+                    Image(systemName: "arrow.up.arrow.down")
+                }
+                .accessibilityLabel(Self.sortHelp)
             }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
+            .controlMenu()
             .fixedSize()
-            .foregroundStyle(sort == .newest ? Color.secondary : Palette.length)
             .help("\(Self.sortHelp): \(sort.title)")
         }
         return ViewThatFits(in: .horizontal) {
@@ -503,7 +523,7 @@ struct ClipsPane: View {
     private func headerRow<Controls: View>(
         _ controls: Controls, title: Bool, shortSpeed: Bool, finderWords: Bool, shortSummary: Bool
     ) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 6) {
             if title {
                 Text(Self.title)
                     .textCase(.uppercase)
@@ -566,38 +586,19 @@ struct ClipsPane: View {
     }
 }
 
-/// Grid or list, as two icons on a small track.
+/// Grid or list, as two icons on a small track: the look every segmented control follows.
 struct LayoutSwitch: View {
     let layout: ClipLayout
     let choose: @MainActor (ClipLayout) -> Void
 
     var body: some View {
-        HStack(spacing: 2) {
-            option(.grid, "square.grid.2x2", "Show clips as a grid")
-            option(.list, "list.bullet", "Show clips as a list")
-        }
-        .padding(2)
-        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.well))
-    }
-
-    private func option(_ choice: ClipLayout, _ symbol: String, _ help: String) -> some View {
-        Button {
-            choose(choice)
-        } label: {
-            Image(systemName: symbol)
-                .font(.caption.weight(.semibold))
-                .frame(width: 24, height: 20)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(layout == choice ? Palette.wellSelection : Color.clear)
-                        .shadow(color: .black.opacity(layout == choice ? 0.12 : 0), radius: 1, y: 0.5))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(layout == choice ? Color.primary : Color.secondary)
-        .help(help)
-        .accessibilityLabel(help)
-        .accessibilityAddTraits(layout == choice ? .isSelected : [])
+        SegmentedControl(
+            title: "Layout",
+            items: [
+                .init(value: ClipLayout.grid, symbol: "square.grid.2x2", help: "Show clips as a grid"),
+                .init(value: ClipLayout.list, symbol: "list.bullet", help: "Show clips as a list"),
+            ],
+            selection: layout, choose: choose)
     }
 }
 

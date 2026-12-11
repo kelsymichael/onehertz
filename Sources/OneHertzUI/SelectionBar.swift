@@ -49,8 +49,7 @@ struct SelectionBar: View {
         ViewThatFits(in: .horizontal) {
             ForEach(Arrangement.ordered.indices, id: \.self) { row(Arrangement.ordered[$0]) }
         }
-        // The whole height the panel gives it: a surface only as tall as its controls
-        // floated as a band with the canvas above and below.
+        // The whole height the panel gives it, less the surface's own margins.
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .raisedBar()
         .accessibilityElement(children: .contain)
@@ -115,23 +114,10 @@ struct SelectionBar: View {
             // A copy that exists is opened; the model makes one only when there is none.
             if isMade { actions.play(clip.recording, kind) } else { actions.make(clip.recording, kind) }
         } label: {
-            HStack(spacing: 6) {
-                Image(systemName: isMade ? "checkmark" : "arrow.down.to.line").font(.paneFont(11, .semibold))
-                if !icon {
-                    Text(title)
-                        .font(.paneFont(11.5, .medium).monospacedDigit())
-                        .lineLimit(1)
-                }
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, icon ? 0 : 10)
-            .frame(width: icon ? 30 : nil, height: 30)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.accentColor))
-            .opacity(isDisabled ? 0.5 : 1)
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .fixedSize()
+            ControlLabel(icon ? nil : title, symbol: isMade ? "checkmark" : "arrow.down.to.line").monospacedDigit()
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.control(.prominent, width: icon ? ControlHeight.regular.points : nil))
+        .fixedSize()
         .disabled(isDisabled)
         .help(clip.help(for: kind))
         .accessibilityLabel(title)
@@ -142,18 +128,11 @@ struct SelectionBar: View {
     private func iconButton(_ symbol: String, help: String, disabled: Bool, label: String? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.paneFont(12, .medium))
-                .foregroundStyle(.primary)
-                // 26, not 28: the narrowest step fits the 440 pt column with points to spare
-                // (at 28 it was one point over on the CI machine, whose text runs wider).
-                .frame(width: 26, height: 30)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.chip))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.raisedBarEdge))
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
-        .buttonStyle(.plain)
+        // 26 wide, not 28: the narrowest step fits the 440 pt column with points to spare
+        // (at 28 it was one point over on the CI machine, whose text runs wider).
+        .buttonStyle(.control(.standard, width: 26))
         .disabled(disabled)
-        .opacity(disabled ? 0.4 : 1)
         .help(help)
         .accessibilityLabel(label ?? help)
     }
@@ -213,31 +192,18 @@ struct BarSpeedControl: View {
                 .pickerStyle(.inline)
                 .labelsHidden()
             } label: {
-                HStack(spacing: 4) {
-                    Text(WorkspaceText.speedName(speed)).font(.paneFont(11.5, .medium).monospacedDigit())
-                    Image(systemName: "chevron.up.chevron.down").font(.paneFont(9, .semibold))
-                }
-                .foregroundStyle(.primary.opacity(0.8))
-                .padding(.horizontal, 10)
-                .frame(height: 30)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.well))
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                // Tighter than a button: this is the bar's narrowest step, and it has to fit 440 pt.
+                MenuFace(padding: 6) { Text(WorkspaceText.speedName(speed)).monospacedDigit() }
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
+            .controlMenu()
             .fixedSize()
             .help(MenuSettings.speedTitle)
             .accessibilityLabel(MenuSettings.speedTitle)
         } else {
-            Picker(MenuSettings.speedTitle, selection: speedBinding) {
-                ForEach(ShareExporter.Speed.allCases, id: \.self) { Text(WorkspaceText.speedName($0)).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            // Its own width, never a fixed one: the segments draw past a frame that is too
-            // narrow for them and run under the button beside it.
-            .fixedSize()
-            .help(MenuSettings.speedTitle)
+            // Its own width, never a fixed one: segments in a frame too narrow for them
+            // would run under the button beside it.
+            SpeedSegments(speed: speed, set: set)
+                .fixedSize()
         }
     }
 }
@@ -251,28 +217,23 @@ struct BarInspectButton: View {
         Button(action: action) {
             HStack(spacing: 4) {
                 if !icon { Text(SelectionBar.inspectTitle) }
-                Image(systemName: icon ? "sidebar.right" : "chevron.right").font(.paneFont(icon ? 12 : 9, .semibold))
+                Image(systemName: icon ? "sidebar.right" : "chevron.right").font(.paneFont(icon ? 12 : 8, .bold))
             }
-            .font(.paneFont(11.5, .medium))
-            .lineLimit(1)
-            .foregroundStyle(.primary.opacity(0.8))
-            .padding(.horizontal, icon ? 0 : 10)
-            .frame(width: icon ? 30 : nil, height: 30)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.well))
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .fixedSize()
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.control(.quiet, width: icon ? ControlHeight.regular.points : nil))
+        .fixedSize()
         .help(SelectionBar.inspectHelp)
         .accessibilityLabel(SelectionBar.inspectTitle)
     }
 }
 
 extension View {
-    /// The selection bar's surface: its own fill, a visible top edge and a soft shadow up
-    /// onto the clips, in light and dark.
+    /// The selection bar's surface: a panel of chrome that floats over the clips, in from
+    /// the column's sides and its foot, inside the height the panel gives the bar.
     func raisedBar() -> some View {
-        background(Palette.raisedBar.shadow(.drop(color: .black.opacity(0.16), radius: 7, y: -2)))
-            .overlay(alignment: .top) { Rectangle().fill(Palette.raisedBarEdge).frame(height: 1) }
+        padding(.horizontal, 6)
+            .chrome(in: RoundedRectangle(cornerRadius: ChromeMetrics.panelRadius, style: .continuous))
+            .padding(.horizontal, ChromeMetrics.panelInset)
+            .padding(.bottom, ChromeMetrics.panelInset)
     }
 }

@@ -15,6 +15,23 @@ struct SessionInspector: View {
         var title: String
         var when: String
         var length: String
+        /// The listed clip, for its picture and its part of the strip; nil when not listed.
+        var clip: Clip?
+
+        static func == (a: Source, b: Source) -> Bool {
+            (a.title, a.when, a.length, a.clip?.recording.id) == (b.title, b.when, b.length, b.clip?.recording.id)
+        }
+    }
+
+    /// The clip under the pointer, on the strip or in the list.
+    @State private var link = HoverLink()
+
+    /// The video's strip: only when every recording in it is still listed, since a share
+    /// of the video cannot be drawn for one whose length is not known.
+    static func sequence(_ copy: SessionCopy, _ sources: [Source]) -> [SeveralClips.Segment] {
+        let clips = sources.compactMap(\.clip)
+        guard clips.count == sources.count, clips.count > 1 else { return [] }
+        return SeveralClips.sequence(of: clips, speed: ShareExporter.Speed(rawValue: copy.speed) ?? .x60)
     }
 
     static let caption = "One Video"
@@ -58,7 +75,8 @@ struct SessionInspector: View {
         return names.map { name in
             if let clip = byName[name] {
                 return Source(
-                    title: clip.headline, when: SeveralClips.when(clip, now: now, calendar: calendar), length: clip.recordedLength ?? "")
+                    title: clip.headline, when: SeveralClips.when(clip, now: now, calendar: calendar), length: clip.recordedLength ?? "",
+                    clip: clip)
             }
             let when = SessionPlacement.date(named: name, calendar: calendar).map {
                 "\(Format.dayTitle(calendar.startOfDay(for: $0), now: now, calendar: calendar)) \(Format.time($0))"
@@ -75,6 +93,10 @@ struct SessionInspector: View {
         lines.append("button: \(playTitle) (help: \(SessionText.playHelp))")
         lines.append("button: \(revealTitle) (help: \(SessionText.revealHelp))")
         if copy.record == nil { lines.append("note: \(noRecordNote)") }
+        let sequence = sequence(copy, sources)
+        if !sequence.isEmpty {
+            lines.append("strip: " + sequence.map { "\($0.number) \(Int(($0.fraction * 100).rounded()))%" }.joined(separator: " · "))
+        }
         if !sources.isEmpty {
             lines.append("\(listHeading.uppercased()):")
             lines += sources.enumerated().map { "  \($0 + 1). \($1.title) / \($1.when) / \($1.length)" }
@@ -85,12 +107,25 @@ struct SessionInspector: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 2) {
-                    caption(Self.caption)
-                    Text(Self.title(copy)).font(.paneFont(13.5, .semibold).monospacedDigit()).lineLimit(1).padding(.top, 2)
-                    Text(Self.subtitle(copy)).font(.paneFont(11)).foregroundStyle(.secondary).lineLimit(1)
+                // The row's own mark: this is a file that exists, not a selection still being arranged.
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: "film.stack")
+                        .font(.paneFont(15, .medium))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 34, height: 34)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.selectionFill))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        caption(Self.caption)
+                        Text(Self.title(copy)).font(.paneFont(13.5, .semibold).monospacedDigit()).lineLimit(1).padding(.top, 2)
+                        Text(Self.subtitle(copy)).font(.paneFont(11)).foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
                 .accessibilityElement(children: .combine)
+                let sequence = Self.sequence(copy, sources)
+                if !sequence.isEmpty {
+                    SequenceStrip(segments: sequence, link: link).padding(.top, 12)
+                }
                 if let recorded = Self.recorded(copy), let plays = Self.plays(copy) {
                     HStack(spacing: 8) {
                         tile(Self.recordedCaption, recorded)
@@ -154,36 +189,22 @@ struct SessionInspector: View {
 
     private func button(_ title: String, symbol: String, prominent: Bool, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: symbol).font(.paneFont(11.5, .medium))
-                Text(title).font(.paneFont(12.5, .medium)).lineLimit(1)
-            }
-            .foregroundStyle(prominent ? Color.white : Color.primary.opacity(0.85))
-            .frame(maxWidth: .infinity).frame(height: 35)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(prominent ? Color.accentColor : Palette.well))
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            ControlLabel(title, symbol: symbol)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.control(prominent ? .prominent : .quiet, height: .large, fills: true))
         .help(help)
     }
 
     private var list: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            caption(Self.listHeading)
+        let sequence = Self.sequence(copy, sources)
+        return VStack(alignment: .leading, spacing: 4) {
+            caption(Self.listHeading).padding(.bottom, 4)
             ForEach(Array(sources.enumerated()), id: \.offset) { index, source in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("\(index + 1)")
-                        .font(.paneFont(10.5, .medium).monospacedDigit())
-                        .foregroundStyle(Palette.caption)
-                        .frame(minWidth: 14, alignment: .trailing)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(source.title).font(.paneFont(11.5, .medium)).lineLimit(1).truncationMode(.tail)
-                        Text(source.when).font(.paneFont(10.5).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                    Spacer(minLength: 6)
-                    Text(source.length).font(.paneFont(10.5).monospacedDigit()).foregroundStyle(.secondary).fixedSize()
-                }
-                .accessibilityElement(children: .combine)
+                SequenceRow(
+                    clip: source.clip, title: source.title, segment: sequence.indices.contains(index) ? sequence[index] : nil,
+                    when: source.when, trailing: source.length, link: link)
+                    .opacity(source.clip == nil ? 0.6 : 1)
+                    .onAppear { if let recording = source.clip?.recording, !recording.isInProgress { actions.appear(recording) } }
             }
         }
     }

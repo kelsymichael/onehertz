@@ -28,7 +28,17 @@ struct ClipInspector: View {
     let actions: MenuActions
     let now: Date
     let calendar: Calendar
+    /// Why the last title or favorite change was not saved, shown under the title field.
+    var notesFailure: String?
+    /// How the window's Escape puts the title field's stored text back.
+    var titleHandle: TitleFieldHandle?
+    /// Reports whether the title field has the keyboard, for the window's Escape.
+    var titleEditing: (Bool) -> Void = { _ in }
 
+    static let titleCaption = "Title"
+    static let markFavoriteTitle = "Mark as Favorite"
+    static let favoriteTitle = "Favorite"
+    static let favoriteHelp = "A favorite is kept in the Favorites list. Press again to remove it."
     static let emptyTitle = "No Clip Selected"
     static let emptyText = "Select a clip to see its details."
     static let selectedCaption = "Selected Clip"
@@ -45,7 +55,9 @@ struct ClipInspector: View {
     var body: some View {
         Group {
             if let clip {
-                Content(clip: clip, playback: playback, speed: speed, actions: actions, now: now, calendar: calendar)
+                Content(
+                    clip: clip, playback: playback, speed: speed, actions: actions, now: now, calendar: calendar,
+                    notesFailure: notesFailure, titleHandle: titleHandle, titleEditing: titleEditing)
                     .id(clip.recording.id)
             } else {
                 VStack(spacing: 6) {
@@ -69,7 +81,10 @@ struct ClipInspector: View {
         return export != nil ? title : "\(title) MP4"
     }
 
-    static func labels(clip: Clip?, playback: ClipPlayback, speed: ShareExporter.Speed, now: Date, calendar: Calendar) -> [String] {
+    static func labels(
+        clip: Clip?, playback: ClipPlayback, speed: ShareExporter.Speed, now: Date, calendar: Calendar, notesFailure: String? = nil,
+        projects: [ProjectList.Project] = []
+    ) -> [String] {
         guard let clip else { return ["empty: \(emptyTitle) / \(emptyText)"] }
         let kind = RecordingLibrary.Copy.Kind.share(speed: speed, height: RecordingLibrary.Copy.Kind.standardHeight)
         let live = clip.recording.isInProgress
@@ -78,6 +93,17 @@ struct ClipInspector: View {
             "title: \(clip.headline)",
             "subtitle: \(WorkspaceText.subtitle(for: clip, now: now, calendar: calendar))",
         ]
+        lines.append(
+            "\(titleCaption) field: \"\(clip.recording.notes?.title ?? "")\" (placeholder: \(clip.automaticHeadline); saves on Return and when it loses focus; Escape puts the saved title back)"
+                + (live ? " (disabled)" : ""))
+        if let notesFailure { lines.append("warning: \(notesFailure)") }
+        if !live {
+            lines.append(clip.isFavorite ? "button: \(favoriteTitle) [on] (press to remove)" : "button: \(markFavoriteTitle)")
+        }
+        let shared = ProjectText.shared([clip.recording], in: projects)
+        lines.append(
+            "\(ProjectText.caption) menu: \(ProjectText.pickerTitle(shared, in: projects)) (choices: \(ProjectText.choicesLabel(shared, in: projects)))"
+                + (live ? " (disabled)" : ""))
         lines += InspectorPlayer.labels(playback: playback, speed: speed, isMaking: clip.export != nil, canMake: !live)
         lines += [
             "\(sourceFramesCaption): \(WorkspaceText.sourceFrames(for: clip))",
@@ -86,12 +112,11 @@ struct ClipInspector: View {
         if !live { lines += HandsText.labels(clip.details.hands) }
         lines += [
             "\(exportHeading.uppercased()) / \(exportFormat)",
-            "speed tiles: " + ShareExporter.Speed.allCases.map { tile in
+            "speed: " + ShareExporter.Speed.allCases.map { tile in
                 let tileKind = RecordingLibrary.Copy.Kind.share(speed: tile, height: RecordingLibrary.Copy.Kind.standardHeight)
                 let name = WorkspaceText.speedName(tile) + (clip.isMade(tileKind) ? " ✓" : "")
-                let text = "\(name) \(WorkspaceText.speedText(tile))"
-                return tile == speed ? "[\(text)]" : text
-            }.joined(separator: ", "),
+                return tile == speed ? "[\(name)]" : name
+            }.joined(separator: " ") + " / \(WorkspaceText.speedText(speed))",
             "button: \(exportButtonTitle(speed: speed, export: clip.export, isMade: clip.isMade(kind)))"
                 + (live || clip.export != nil ? " (disabled)" : ""),
         ]
@@ -113,6 +138,9 @@ struct ClipInspector: View {
         let actions: MenuActions
         let now: Date
         let calendar: Calendar
+        var notesFailure: String?
+        var titleHandle: TitleFieldHandle?
+        var titleEditing: (Bool) -> Void = { _ in }
 
         private var kind: RecordingLibrary.Copy.Kind {
             .share(speed: speed, height: RecordingLibrary.Copy.Kind.standardHeight)
@@ -129,6 +157,12 @@ struct ClipInspector: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     header
+                    ClipTitleField(
+                        recording: clip.recording, placeholder: clip.automaticHeadline, failure: notesFailure,
+                        actions: actions, handle: titleHandle, editing: titleEditing)
+                        .padding(.top, 12)
+                    if !isLive { favoriteButton.padding(.top, 8) }
+                    ProjectPicker(targets: [clip.recording], actions: actions, isDisabled: isLive).padding(.top, 8)
                     InspectorPlayer(
                         picture: clip.details.picture, playback: playback, speed: speed, isMaking: clip.export != nil,
                         make: { actions.make(clip.recording, kind) }, copySeconds: copySeconds
@@ -178,6 +212,21 @@ struct ClipInspector: View {
             .accessibilityElement(children: .combine)
         }
 
+        private var favoriteButton: some View {
+            let on = clip.isFavorite
+            return Button { actions.setFavorite([clip.recording], !on) } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: on ? "star.fill" : "star")
+                        .font(.paneFont(12))
+                        .foregroundStyle(on ? Color.orange : Palette.caption)
+                    Text(on ? ClipInspector.favoriteTitle : ClipInspector.markFavoriteTitle)
+                }
+            }
+            .buttonStyle(.control(.standard, isOn: on))
+            .help(ClipInspector.favoriteHelp)
+            .accessibilityAddTraits(on ? .isSelected : [])
+        }
+
         // Info tiles
 
         private var infoTiles: some View {
@@ -209,47 +258,21 @@ struct ClipInspector: View {
                     Spacer(minLength: 8)
                     Text(ClipInspector.exportFormat).font(.paneFont(10.5)).foregroundStyle(Palette.caption)
                 }
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible())], spacing: 6) {
-                    ForEach(ShareExporter.Speed.allCases, id: \.self) { speedTile($0) }
-                }
-                .padding(.top, 10)
+                SpeedSegments(
+                    speed: speed, fills: true,
+                    made: Set(ShareExporter.Speed.allCases.filter {
+                        clip.isMade(.share(speed: $0, height: RecordingLibrary.Copy.Kind.standardHeight))
+                    }),
+                    set: actions.setPlaySpeed)
+                    .padding(.top, 10)
+                Text(WorkspaceText.speedText(speed))
+                    .font(.paneFont(10.5)).foregroundStyle(Palette.caption).padding(.top, 6)
                 exportButton.padding(.top, 10)
                 if isLive {
                     Text(ClipInspector.recordingNote)
                         .font(.paneFont(10.5)).foregroundStyle(.secondary).padding(.top, 6)
                 }
             }
-        }
-
-        private func speedTile(_ tile: ShareExporter.Speed) -> some View {
-            let selected = tile == speed
-            let made = clip.isMade(.share(speed: tile, height: RecordingLibrary.Copy.Kind.standardHeight))
-            return Button { actions.setPlaySpeed(tile) } label: {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(WorkspaceText.speedName(tile))
-                        .font(.paneFont(12, .semibold))
-                        .foregroundStyle(selected ? Color.accentColor : Color.primary)
-                    Text(WorkspaceText.speedText(tile)).font(.paneFont(10)).foregroundStyle(Palette.caption)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(8)
-                .frame(height: 53)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(selected ? Color.accentColor.opacity(0.1) : Palette.card))
-                .overlay(alignment: .topTrailing) {
-                    if made {
-                        Image(systemName: "checkmark").font(.paneFont(9, .bold))
-                            .foregroundStyle(selected ? Color.accentColor : Color.secondary).padding(8)
-                    }
-                }
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(selected ? Color.accentColor : Palette.line, lineWidth: 1))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous).inset(by: -1)
-                        .strokeBorder(Color.accentColor.opacity(selected ? 0.3 : 0), lineWidth: 1))
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(WorkspaceText.speedName(tile)), \(WorkspaceText.speedText(tile))" + (made ? ", copy made" : ""))
-            .accessibilityAddTraits(selected ? .isSelected : [])
         }
 
         private var exportButton: some View {
@@ -265,16 +288,10 @@ struct ClipInspector: View {
                     } else {
                         Image(systemName: made ? "play.fill" : "square.and.arrow.down").font(.paneFont(12, .medium))
                     }
-                    Text(title).font(.paneFont(12.5, .medium)).monospacedDigit()
+                    Text(title).monospacedDigit()
                 }
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity).frame(height: 35)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.accentColor))
-                .opacity(busy || isLive ? 0.55 : 1)
-                .shadow(color: .black.opacity(0.05), radius: 0.5, y: 1)
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.control(.prominent, height: .large, fills: true))
             .disabled(busy || isLive)
         }
 
@@ -348,6 +365,86 @@ struct ClipInspector: View {
                 }
             }
             .onDisappear { reset?.cancel() }
+        }
+    }
+}
+
+/// How the window's Escape reaches the title field: the field says what puts its stored
+/// text back and lets go of the keyboard. A reference the panel keeps, so setting it costs
+/// no pass.
+@MainActor
+final class TitleFieldHandle {
+    var revert: () -> Void = {}
+}
+
+/// "Title" over a text field: the person's own title for the recording, with the automatic
+/// line as its placeholder. The draft is this view's own state: typing runs no pass over the
+/// library. It is saved (one new notes file) on Return and when the field loses the keyboard,
+/// only when it differs from what is stored; an emptied field goes back to automatic. A
+/// field that goes away (another clip selected) saves its draft to the recording it was
+/// typed for. Escape puts the stored text back first (`TitleFieldHandle`).
+struct ClipTitleField: View {
+    let recording: Recording
+    let placeholder: String
+    var failure: String?
+    let actions: MenuActions
+    var handle: TitleFieldHandle?
+    var editing: (Bool) -> Void = { _ in }
+
+    @State private var draft: String
+    @FocusState private var focused: Bool
+
+    init(
+        recording: Recording, placeholder: String, failure: String? = nil, actions: MenuActions,
+        handle: TitleFieldHandle? = nil, editing: @escaping (Bool) -> Void = { _ in }
+    ) {
+        self.recording = recording
+        self.placeholder = placeholder
+        self.failure = failure
+        self.actions = actions
+        self.handle = handle
+        self.editing = editing
+        _draft = State(initialValue: recording.notes?.title ?? "")
+    }
+
+    private var stored: String { recording.notes?.title ?? "" }
+
+    /// Saves the draft when it differs from what is stored.
+    private func commit() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text != stored else { return }
+        actions.setTitle(recording, text.isEmpty ? nil : text)
+    }
+
+    var body: some View {
+        // Every pass: Escape puts back what is stored now.
+        let _ = handle?.revert = { draft = stored; focused = false }
+        VStack(alignment: .leading, spacing: 4) {
+            Text(ClipInspector.titleCaption)
+                .font(.paneFont(10.5, .semibold)).foregroundStyle(Palette.caption)
+            TextField(placeholder, text: $draft)
+                .textFieldStyle(.plain)
+                .font(.paneFont(12.5))
+                .focused($focused)
+                .disabled(recording.isInProgress)
+                .onSubmit { commit() }
+                .padding(.horizontal, 8).frame(height: 28)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.card))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(focused ? Color.accentColor : Palette.line, lineWidth: 1))
+            if let failure {
+                Text(failure)
+                    .font(.paneFont(10.5)).foregroundStyle(Palette.warningText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .onChange(of: focused) { _, now in
+            editing(now)
+            if !now { commit() }
+        }
+        .onDisappear {
+            commit()
+            editing(false)
         }
     }
 }

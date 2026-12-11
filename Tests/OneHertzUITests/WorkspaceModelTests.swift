@@ -90,6 +90,31 @@ import Testing
         #expect(second.workspaceShowsSidebar && !second.workspaceShowsInspector)
     }
 
+    @Test func theViewMenuSettingsAreKeptBetweenLaunches() throws {
+        let root = try library()
+        let suite = "onehertz-tests-\(UUID().uuidString)"
+        let first = try model(root, suite: suite)
+        // Fold on, collapse off, timeline on: the settings the window starts with.
+        #expect(first.settings.foldsShortClips && !first.settings.collapsesEarlierDays && first.settings.showsDayTimeline)
+        let actions = MenuActions.wired(to: first, host: .window)
+        actions.setFoldsShortClips(false)
+        actions.setCollapsesEarlierDays(true)
+        actions.setShowsDayTimeline(false)
+        let second = try model(root, suite: suite)
+        #expect(!second.settings.foldsShortClips && second.settings.collapsesEarlierDays && !second.settings.showsDayTimeline)
+        MenuActions.wired(to: second, host: .window).setFoldsShortClips(true)
+        #expect(try model(root, suite: suite).settings.foldsShortClips)
+        // The library panel's sections: both open at first, and kept as left.
+        #expect(!first.settings.collapsesLibrary && !first.settings.collapsesProjects)
+        actions.setCollapsesLibrary(true)
+        actions.setCollapsesProjects(true)
+        let third = try model(root, suite: suite)
+        #expect(third.settings.collapsesLibrary && third.settings.collapsesProjects)
+        MenuActions.wired(to: third, host: .window).setCollapsesLibrary(false)
+        let fourth = try model(root, suite: suite)
+        #expect(!fourth.settings.collapsesLibrary && fourth.settings.collapsesProjects)
+    }
+
     @Test func thePlaybackAccessorNamesNoCopyUntilOneIsMade() throws {
         let model = try model(try library())
         let recording = try #require(model.recordings.first)

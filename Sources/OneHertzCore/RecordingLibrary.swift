@@ -18,6 +18,9 @@ public struct Recording: Identifiable, Sendable, Equatable {
     public let created: Date?
     /// The time away its share copies leave out, once it has been measured.
     public var away: TimeAway?
+    /// What the person noted about it (a title, favorite, a project), from the newest notes
+    /// file in its folder; nil when there is none.
+    public var notes: ClipNotes?
 
     public init(
         folder: SessionFolder, summary: ScreenRecorder.Summary?, bytes: Int, isInProgress: Bool,
@@ -35,6 +38,13 @@ public struct Recording: Identifiable, Sendable, Equatable {
     }
 
     public var id: String { folder.url.path }
+
+    /// This recording with other notes.
+    public func with(notes: ClipNotes?) -> Recording {
+        var copy = self
+        copy.notes = notes
+        return copy
+    }
     public var name: String { folder.url.lastPathComponent }
 }
 
@@ -77,9 +87,15 @@ public enum RecordingLibrary {
                 folder: folder, summary: summary, bytes: (attributes[.size] as? Int) ?? 0,
                 isInProgress: live, playable: live ? [] : playable,
                 created: attributes[.creationDate] as? Date, playableURLs: live ? [:] : urls))
+            found[found.count - 1].notes = ClipNotes.read(in: folder.url)?.notes
         }
         found.sort { ($0.created ?? .distantPast, $0.name) > ($1.created ?? .distantPast, $1.name) }
         return Array(found.prefix(limit))
+    }
+
+    /// The person's projects, from the newest list at the library's top level; an empty list when there is none.
+    public static func projects(in root: URL = standardRoot) -> ProjectList {
+        ProjectList.read(in: root)?.list ?? ProjectList(projects: [])
     }
 
     // MARK: Playback copies

@@ -81,9 +81,16 @@ package struct Clip {
 
     /// The bold line: what was on screen ("Figma · Menubar UI"), the one thing that tells
     /// clips apart at a glance. Before it is read, or without a context log, a plain word.
-    package var headline: String {
+    /// The person's own title (`ClipNotes.title`) comes first.
+    package var headline: String { recording.notes?.title ?? automaticHeadline }
+
+    /// The headline without the person's title: what a title field shows while empty.
+    package var automaticHeadline: String {
         details.context ?? (recording.isInProgress ? "Recording now" : "Clip")
     }
+
+    /// Marked to keep (`ClipNotes.favorite`).
+    package var isFavorite: Bool { recording.notes?.favorite == true }
 
     /// How long the recording ran: "22 min", or "16 s" under a minute. Nil while recording
     /// or for a recording that was not closed cleanly.
@@ -97,6 +104,14 @@ package struct Clip {
     package var playLength: String? {
         guard !recording.isInProgress, let frames = recording.summary?.frames else { return nil }
         return RecordingLibrary.lengthLabel(seconds: primary.seconds(masterFrames: frames, away: recording.away))
+    }
+
+    /// How long the share copy of `speed` plays, time away left out: "32 s". What a card's
+    /// badge names beside the recorded length, whether or not that copy exists yet.
+    package func playLength(at speed: ShareExporter.Speed) -> String? {
+        guard !recording.isInProgress, let frames = recording.summary?.frames else { return nil }
+        let kind = RecordingLibrary.Copy.Kind.share(speed: speed, height: RecordingLibrary.Copy.Kind.standardHeight)
+        return RecordingLibrary.lengthLabel(seconds: kind.seconds(masterFrames: frames, away: recording.away))
     }
 
     package var size: String { Format.size(recording.bytes) }
@@ -151,10 +166,11 @@ package struct Clip {
         ([detail(grouped: grouped)] + (tags.isEmpty ? [] : [tags.map { "[\($0.text)]" }.joined(separator: " ")])).joined(separator: " · ")
     }
 
-    /// Under a minute, closed cleanly, no copy made: most likely a test. A day with several
-    /// of these folds them into one row.
+    /// Under a minute, closed cleanly, no copy made, nothing noted about it: most likely a
+    /// test. A day with several of these folds them into one row. A favorite, a clip with a
+    /// title or one in a project is never folded away.
     package var isBrief: Bool {
-        guard !recording.isInProgress, export == nil, recording.playable.isEmpty,
+        guard !recording.isInProgress, export == nil, recording.playable.isEmpty, recording.notes?.isEmpty ?? true,
               let summary = recording.summary, summary.interruption == nil else { return false }
         return summary.seconds < ClipSection.briefSeconds
     }
@@ -551,18 +567,20 @@ struct ClipTags: View {
     }
 }
 
-/// A clip's share or folder button: a small white square on a light window, grey on a dark one.
+/// A clip's share or folder button. It lies on the clip's picture, so it is the one control
+/// with a solid fill and a smaller size: 24 pt, the corner of a segment.
 struct Chip: View {
     let systemName: String
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: ControlMetrics.segmentRadius, style: .continuous)
         Image(systemName: systemName)
-            .font(.caption.weight(.semibold))
+            .font(.paneFont(11, .semibold))
             .foregroundStyle(.primary)
-            .frame(width: 24, height: 22)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.chip))
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Palette.chipEdge))
-            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .frame(width: 24, height: 24)
+            .background(shape.fill(Palette.controlOnPicture))
+            .overlay(shape.strokeBorder(Palette.controlEdge))
+            .contentShape(shape)
     }
 }
 
@@ -615,8 +633,8 @@ package enum SessionText {
         return closed.sorted { ($0.created ?? .distantPast, $0.name) < ($1.created ?? .distantPast, $1.name) }
     }
 
-    package static func help(count: Int, speed: ShareExporter.Speed) -> String {
-        "Make one \(speed.rawValue)× video of these \(count) clips, in the order they were recorded, and show it in Finder. The clips stay as they are."
+    package static func help(count: Int, speed: ShareExporter.Speed, custom: Bool = false) -> String {
+        "Make one \(speed.rawValue)× video of these \(count) clips, in \(custom ? "your order" : "the order they were recorded"), and show it in Finder. The clips stay as they are."
     }
 
     /// "Making one video… 40%".
@@ -639,22 +657,13 @@ struct FoldRow: View {
     var body: some View {
         let label = section.foldLabel(unfolded: isUnfolded)
         Button(action: toggle) {
-            HStack(spacing: 7) {
-                Image(systemName: isUnfolded ? "chevron.down" : "chevron.right")
-                    .font(.paneFont(10, .bold))
-                    .frame(width: 12)
+            HStack(spacing: 5) {
+                DisclosureChevron(isOpen: isUnfolded)
                 Text(label)
-                    .font(.paneFont(12, .medium))
-                    .lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .foregroundStyle(pointerIsOver ? Color.primary : Color.secondary)
-            .padding(.horizontal, 10)
-            .frame(height: 30)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(pointerIsOver ? Palette.hover : Palette.well))
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.control(.quiet, fills: true, isOn: pointerIsOver, tint: pointerIsOver ? .primary : .secondary))
         .onHover { pointerIsOver = $0 }
         .help(isUnfolded ? ClipSection.hideHelp : ClipSection.showHelp)
         .accessibilityLabel(label)

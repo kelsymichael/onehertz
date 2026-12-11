@@ -7,6 +7,8 @@ import SwiftUI
 @MainActor
 enum WorkspaceClipText {
     static let copyPathTitle = "Copy File Path"
+    static let markFavoriteTitle = "Mark as Favorite"
+    static let removeFavoriteTitle = "Remove from Favorites"
 
     /// The ring around a selected clip, and its border.
     static let ringOpacity = 0.25
@@ -38,6 +40,10 @@ enum WorkspaceClipText {
     static func menu(_ clip: Clip, _ actions: MenuActions) -> some View {
         ClipMenus.context(clip, clipActions(clip, actions))
         Divider()
+        if !clip.recording.isInProgress {
+            Button(clip.isFavorite ? removeFavoriteTitle : markFavoriteTitle) { actions.setFavorite([clip.recording], !clip.isFavorite) }
+            Menu(ProjectText.caption) { ProjectMenuItems(targets: [clip.recording], actions: actions) }
+        }
         Button(copyPathTitle) { actions.copyPath(clip.recording) }
         Button(WorkspaceText.showInFinderToDeleteTitle) { actions.showInFinderToDelete(clip.recording) }
             .disabled(clip.recording.isInProgress)
@@ -51,9 +57,10 @@ enum WorkspaceClipText {
     }
 
     /// What the menu offers, for the labels.
-    static func menuLabel(_ clip: Clip) -> String {
+    static func menuLabel(_ clip: Clip, projects: [ProjectList.Project] = []) -> String {
         let existing = clip.recording.isInProgress ? Clip.revealHelp : "\(Clip.playTitle), the share items, \(Clip.revealHelp)"
-        return "right-click: \(existing), \(copyPathTitle), \(WorkspaceText.showInFinderToDeleteTitle)"
+        let favorite = clip.recording.isInProgress ? "" : "\(clip.isFavorite ? removeFavoriteTitle : markFavoriteTitle), \(ProjectText.menuLabel(clip, in: projects)), "
+        return "right-click: \(existing), \(favorite)\(copyPathTitle), \(WorkspaceText.showInFinderToDeleteTitle)"
     }
 }
 
@@ -72,11 +79,14 @@ struct WorkspaceClipCard: View {
     var speed: ShareExporter.Speed = .x60
     var focus: PlaybackFocus?
     var make: () -> Void = {}
+    /// The pointer on this card marks its block on the day's track, and the other way round.
+    var link: HoverLink?
 
     static let radius: CGFloat = 12
 
     /// The pointer is over this card: its own state, so only this card redraws for it.
     @State private var pointerIsOver = false
+    @Environment(\.projectContext) private var projectContext
     private var hovering: Bool { isHovered || pointerIsOver }
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: Self.radius, style: .continuous) }
@@ -110,8 +120,12 @@ struct WorkspaceClipCard: View {
                     .padding(-1)
             }
         }
+        .overlay(LinkRing(id: clip.recording.id, link: isSelected ? nil : link, radius: Self.radius))
         .contentShape(shape)
-        .onHover { pointerIsOver = $0 }
+        .onHover {
+            pointerIsOver = $0
+            link?.pointer(over: clip.recording.id, $0)
+        }
         .onTapGesture(count: 2) {
             select()
             // Two quick presses of the round button are play and pause, not a double-click.
@@ -143,6 +157,10 @@ struct WorkspaceClipCard: View {
             if made, let line = WorkspaceClipText.madeLine(clip) {
                 Text(" · ").foregroundStyle(.secondary)
                 Text(line).foregroundStyle(Palette.length)
+            }
+            if made, let project = ProjectText.project(of: clip.recording, in: projectContext.projects) {
+                Text(" · ").foregroundStyle(.secondary)
+                ProjectTag(project: project)
             }
         }
         .font(.paneFont(10.5).monospacedDigit())
@@ -182,6 +200,15 @@ struct WorkspaceClipCard: View {
                 }
             }
             .overlay(alignment: .topLeading) {
+                if clip.isFavorite, !clip.recording.isInProgress {
+                    Image(systemName: "star.fill")
+                        .font(.paneFont(11, .semibold))
+                        .foregroundStyle(.yellow)
+                        .shadow(color: .black.opacity(0.5), radius: 1.5)
+                        .padding(8)
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
+                }
                 if clip.recording.isInProgress {
                     Pill {
                         HStack(spacing: 4) {
@@ -195,7 +222,14 @@ struct WorkspaceClipCard: View {
             }
             .overlay(alignment: .bottomTrailing) {
                 if let length = clip.recordedLength {
-                    Text(length)
+                    // How long it ran, then how long it plays at the speed in use: "32 min → 32 s".
+                    HStack(spacing: 4) {
+                        Text(length)
+                        if let plays = clip.playLength(at: speed) {
+                            Image(systemName: "arrow.right").font(.paneFont(8, .bold)).opacity(0.7).accessibilityHidden(true)
+                            Text(plays).opacity(0.8)
+                        }
+                    }
                         .font(.paneFont(10, .semibold).monospacedDigit())
                         .foregroundStyle(.white)
                         .padding(.horizontal, 6)
@@ -208,96 +242,3 @@ struct WorkspaceClipCard: View {
             .environment(\.colorScheme, .dark)
     }
 }
-
-/// A clip in the list: the existing row's look, with a fill and a ring when selected.
-struct WorkspaceClipRow: View {
-    let clip: Clip
-    let isSelected: Bool
-    /// Drawn hovered whatever the pointer does (a tool's snapshot).
-    var isHovered = false
-    let actions: MenuActions
-    let select: () -> Void
-
-    static let height: CGFloat = 48
-
-    @State private var pointerIsOver = false
-    private var hovering: Bool { isHovered || pointerIsOver }
-
-    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 9, style: .continuous) }
-
-    var body: some View {
-        HStack(spacing: 10) {
-            ZStack {
-                ClipPicture(image: clip.details.picture, live: clip.livePicture)
-                if let export = clip.export {
-                    Color.black.opacity(0.45)
-                    ProgressView(value: export.fraction)
-                        .progressViewStyle(.circular)
-                        .controlSize(.mini)
-                        .tint(.white)
-                } else if clip.recording.isInProgress {
-                    Circle().fill(.red).frame(width: 8, height: 8)
-                } else if hovering {
-                    Color.black.opacity(0.35)
-                    Image(systemName: "play.fill")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(.white)
-                }
-            }
-            .frame(width: 56, height: 34)
-            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Palette.edge))
-            .environment(\.colorScheme, .dark)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(clip.headline)
-                    .font(.callout.weight(.semibold))
-                    .lineLimit(1)
-                HStack(spacing: 5) {
-                    Text("\(clip.detail(grouped: true)) · \(clip.size)")
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    ClipTags(tags: clip.tags)
-                }
-            }
-            Spacer(minLength: 6)
-            ZStack(alignment: .trailing) {
-                if let length = clip.recordedLength {
-                    Text(length)
-                        .font(.subheadline.weight(.medium).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                        .opacity(hovering ? 0 : 1)
-                }
-                ClipMenus.buttons(clip, WorkspaceClipText.clipActions(clip, actions))
-                    .opacity(hovering ? 1 : 0)
-                    .allowsHitTesting(hovering)
-            }
-        }
-        .padding(.horizontal, 6)
-        .frame(height: Self.height)
-        .background(shape.fill(isSelected ? Palette.selectionFill : (hovering ? Palette.hover : Color.clear)))
-        .overlay {
-            if isSelected { shape.strokeBorder(Palette.selection, lineWidth: 1) }
-        }
-        .contentShape(shape)
-        .onHover { pointerIsOver = $0 }
-        .onTapGesture(count: 2) {
-            select()
-            if clip.canPlay { actions.play(clip.recording, clip.primary) }
-        }
-        .simultaneousGesture(TapGesture().onEnded { select() })
-        .onAppear { actions.appear(clip.recording) }
-        .onDisappear { actions.disappear(clip.recording) }
-        .contextMenu { WorkspaceClipText.menu(clip, actions) }
-        .help(clip.lengthHelp)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(clip.headline), \(clip.title)")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .accessibilityAction(named: Clip.playTitle) { if clip.canPlay { actions.play(clip.recording, clip.primary) } }
-        .accessibilityAction(named: Clip.revealHelp) { actions.reveal(clip.recording) }
-    }
-}
-
-

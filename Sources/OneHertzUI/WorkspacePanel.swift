@@ -2,8 +2,10 @@ import CoreGraphics
 import OneHertzCore
 import SwiftUI
 
-/// The whole workspace window as plain values and closures: toolbar, sidebar, clips by day,
-/// inspector, and the strip and bar that stand in when the sidebar or the inspector is hidden.
+/// The whole workspace window as plain values and closures: the header (toolbar and capture
+/// controls, in one row when the window is wide enough, else two), the library panel, the
+/// clips by day or the made videos, the inspector, and the bar that stands in when the
+/// inspector is hidden.
 ///
 /// It owns what the window forgets at quit: the selection, the search, the clip under the
 /// pointer, the days whose short clips are opened out, and whether the sidebar shows
@@ -16,7 +18,7 @@ import SwiftUI
 package struct WorkspacePanel: View {
     let capture: CaptureState
     let preview: CGImage?
-    /// Reads a recording's live values; called only by the sidebar's capture views.
+    /// Reads a recording's live values; called only by the header's clock and the popover's preview.
     let live: (@MainActor () -> LiveCapture)?
     /// Reads the live preview of a recording in progress; called only by its picture.
     let livePicture: (@MainActor (Recording) -> CGImage?)?
@@ -44,6 +46,10 @@ package struct WorkspacePanel: View {
     let initial: Initial
     /// Where every shortcut goes; `body` tells it what each key does now.
     let keys: WorkspaceKeys
+    /// Why the last change of a title or favorite was not saved, if it was not.
+    let notesFailure: String?
+    /// The projects, in list order.
+    let projects: [ProjectList.Project]
 
     @State private var selection: WorkspaceSelection
     @State private var query: String
@@ -51,6 +57,8 @@ package struct WorkspacePanel: View {
     @State private var filters: ClipFilters
     @State private var showsPreferences: Bool
     @State private var unfolded: Set<Date> = []
+    @State private var dayChoices: [Date: Bool] = [:]
+    @State private var hoverLink = HoverLink()
     /// Who is playing a movie: one card or the inspector, never two.
     @State private var playing = PlaybackFocus()
     /// What the library pass produced, kept until one of its inputs changes.
@@ -62,8 +70,23 @@ package struct WorkspacePanel: View {
     @State private var reach = WindowReach()
     /// The made video the inspector shows; a clip and a made video are never both selected.
     @State private var selectedSession: SessionCopy.ID?
+    /// What the library panel has chosen for the centre column. Session state.
+    @State private var scope: LibraryScope
+    /// Whether the header's "Stats & Display" popover is open: kept here so the header can
+    /// move between one row and two without closing it.
+    @State private var showsDetails = false
+    /// Whether the window is wide enough for the capture controls in the toolbar's row.
+    @State private var headerIsOneRow: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var searchFocused: Bool
+    /// The inspector's title field has the keyboard (reported by the field; the draft is its own).
+    @State private var titleEditing = false
+    /// How Escape puts the title field's stored text back; the field sets it.
+    @State private var titleHandle = TitleFieldHandle()
+    /// The New Project / Rename sheet, when it is up.
+    @State private var sheet: ProjectSheetRequest?
+    /// The project the person is asked to confirm taking off the list.
+    @State private var removing: ProjectList.Project?
 
     /// What a tool sets before drawing: a selection, a search, a hovered clip, Preferences.
     package struct Initial: Sendable {
@@ -78,14 +101,21 @@ package struct WorkspacePanel: View {
         package var width: CGFloat?
         /// Draw every day with its short clips out, the fold's row saying "Hide".
         package var unfoldsEveryDay = false
+        /// Draw every day open, none as a row.
+        package var opensEveryDay = false
         /// A made video selected in place of a clip, by its id.
         package var selectedSession: SessionCopy.ID?
+        /// What the library panel has chosen.
+        package var scope = LibraryScope.all
 
         package init(
             selected: Recording.ID? = nil, selectedSeveral: [Recording.ID] = [], query: String = "", filters: ClipFilters = ClipFilters(),
             hovered: Recording.ID? = nil, showsPreferences: Bool = false, width: CGFloat? = nil,
-            unfoldsEveryDay: Bool = false, selectedSession: SessionCopy.ID? = nil
+            unfoldsEveryDay: Bool = false, selectedSession: SessionCopy.ID? = nil, opensEveryDay: Bool = false,
+            scope: LibraryScope = .all
         ) {
+            self.scope = scope
+            self.opensEveryDay = opensEveryDay
             self.selectedSession = selectedSession
             self.unfoldsEveryDay = unfoldsEveryDay
             self.selected = selected
@@ -116,6 +146,8 @@ package struct WorkspacePanel: View {
         initial: Initial = Initial(),
         cache: WorkspaceDerivedCache = WorkspaceDerivedCache(),
         keys: WorkspaceKeys = WorkspaceKeys(),
+        notesFailure: String? = nil,
+        projects: [ProjectList.Project] = [],
         apps: [SessionContext.App]? = nil,
         session: SessionExport? = nil,
         sessions: [SessionCopy] = [],
@@ -143,15 +175,24 @@ package struct WorkspacePanel: View {
         self.calendar = calendar
         self.initial = initial
         self.keys = keys
+        self.notesFailure = notesFailure
+        self.projects = projects
         _selection = State(initialValue: initial.selectedSeveral.isEmpty ? WorkspaceSelection(initial.selected) : WorkspaceSelection(ids: initial.selectedSeveral))
         _query = State(initialValue: initial.query)
         _filters = State(initialValue: initial.filters)
         _showsPreferences = State(initialValue: initial.showsPreferences)
         _selectedSession = State(initialValue: initial.selectedSession)
+        _scope = State(initialValue: initial.scope)
+        _headerIsOneRow = State(initialValue: Self.headerIsOneRow(at: initial.width ?? .infinity))
         _cache = State(initialValue: cache)
         _unfolded = State(initialValue: initial.unfoldsEveryDay ? Set(recordings.compactMap { $0.created.map { calendar.startOfDay(for: $0) } }) : [])
+        if initial.opensEveryDay || initial.unfoldsEveryDay {
+            _dayChoices = State(initialValue: Dictionary(recordings.compactMap { $0.created.map { (calendar.startOfDay(for: $0), true) } }, uniquingKeysWith: { first, _ in first }))
+        }
         _widthStep = State(initialValue: WorkspaceLayout.step(for: initial.width ?? .infinity))
     }
+
+    static func headerIsOneRow(at width: CGFloat) -> Bool { width >= WorkspaceMetrics.oneRowHeaderWidth }
 
     /// The columns drawn: the ones the person wants that this width has room for.
     var shown: WorkspaceLayout { layout.fitted(to: widthStep) }
@@ -180,40 +221,49 @@ package struct WorkspacePanel: View {
 
     /// The input of the library pass: unchanged by a selection, a hover, Preferences, focus
     /// or the playing state, so those never run it again.
-    func deriveKey(query: String, filters: ClipFilters, unfolded: Set<Date>) -> WorkspaceDerivedCache.Key {
+    func deriveKey(query: String, filters: ClipFilters, unfolded: Set<Date>, scope: LibraryScope) -> WorkspaceDerivedCache.Key {
         WorkspaceDerivedCache.key(
             recordings: recordings, details: details, exporting: exporting, sort: settings.sort, primary: primary,
             query: query, filters: filters, unfolded: unfolded, now: now, calendar: calendar, drawsLivePicture: livePicture != nil,
-            sessions: sessions)
+            sessions: sessions, foldsShort: settings.foldsShortClips, scope: scope)
     }
 
     func derived() -> Derived { derived(query: query, unfolded: unfolded, selection: selection) }
 
     /// The same with the state handed in, so a test can change it without a window.
-    func derived(query: String, unfolded: Set<Date>, selection: WorkspaceSelection, filters: ClipFilters? = nil) -> Derived {
+    func derived(
+        query: String, unfolded: Set<Date>, selection: WorkspaceSelection, filters: ClipFilters? = nil, scope: LibraryScope? = nil
+    ) -> Derived {
         let filters = filters ?? self.filters
-        let key = deriveKey(query: query, filters: filters, unfolded: unfolded)
+        let scope = (scope ?? self.scope).resolved(in: projects)
+        let favoritesOnly = scope == .favorites
+        let projectID = scope.projectID
+        let listed = favoritesOnly ? recordings.filter { $0.notes?.favorite == true }
+            : projectID.map { id in recordings.filter { $0.notes?.project == id } } ?? recordings
+        let key = deriveKey(query: query, filters: filters, unfolded: unfolded, scope: scope)
         let value = cache.value(for: key) {
             let base = cache.base(for: key) {
                 let clips = Clip.list(
                     recordings, sort: settings.sort, details: details, exporting: exporting, primary: primary, livePicture: livePicture)
-                return WorkspaceDerivedCache.Base(sections: ClipSection.sections(clips, sort: settings.sort, now: now, calendar: calendar))
+                return WorkspaceDerivedCache.Base(sections: ClipSection.sections(
+                    clips, sort: settings.sort, now: now, calendar: calendar, foldsShort: settings.foldsShortClips))
             }
             let sections = WorkspaceSearch.filter(
-                base.sections, query: query, filters: filters, startOfToday: key.day, calendar: calendar, haystack: base.haystack)
+                base.sections, query: query, filters: filters, startOfToday: key.day, calendar: calendar, favoritesOnly: favoritesOnly, projectID: projectID,
+                haystack: base.haystack)
             let visible = WorkspaceSearch.visible(sections, unfolded: unfolded)
             return WorkspaceDerivedCache.Value(
                 sections: sections, visible: visible,
-                summary: WorkspaceSearch.summary(visibleCount: visible.count, recordings: recordings, query: query, filters: filters),
+                summary: WorkspaceSearch.summary(visibleCount: visible.count, recordings: listed, query: query, filters: filters),
                 visibleIDs: visible.map(\.recording.id), sectionIDs: sections.map { $0.clips.map(\.recording.id) },
                 sessionRows: SessionPlacement.rows(
                     sessions: sessions, sections: sections, recordings: recordings, sort: settings.sort,
-                    filtering: !query.isEmpty || !filters.isEmpty, calendar: calendar))
+                    filtering: !query.isEmpty || !filters.isEmpty || favoritesOnly || projectID != nil, calendar: calendar))
         }
         let chosen = selection.clips(in: value.visible)
         return Derived(
             sections: value.sections, visible: value.visible, selected: chosen.count == 1 ? chosen[0] : nil,
-            several: chosen.count > 1 ? SeveralClips(chosen) : nil,
+            several: chosen.count > 1 ? SeveralClips(chosen, order: selection.order) : nil,
             summary: value.summary, visibleIDs: value.visibleIDs, sectionIDs: value.sectionIDs,
             sessionRows: value.sessionRows)
     }
@@ -238,7 +288,16 @@ package struct WorkspacePanel: View {
     /// "9 clips · 1.05 GB", or "2 of 9 clips · 1.05 GB" during a search.
     package var summary: String? { derived().summary }
 
-    var totalBytes: Int { recordings.reduce(0) { $0 + $1.bytes } }
+    var footprint: LibraryFootprint { LibraryFootprint(recordings: recordings, sessions: sessions) }
+
+    /// How many recordings are marked to keep.
+    var favoriteCount: Int { recordings.lazy.filter { $0.notes?.favorite == true }.count }
+
+    /// What the library panel has chosen, a removed project's scope being All Clips.
+    var activeScope: LibraryScope { scope.resolved(in: projects) }
+
+    /// The project the centre column is narrowed to, and how many recordings name it.
+    var scopedProject: ProjectList.Project? { activeScope.projectID.flatMap { id in projects.first { $0.id == id } } }
 
     /// The overview's apps that have a chip: their rows are marked, and a click on one
     /// toggles its chip. Compared by value; the row never compares the closure.
@@ -303,22 +362,39 @@ package struct WorkspacePanel: View {
         // `WorkspaceKeys`), so the action only names its key and this pass answers it.
         keys.handle = { press($0) }
         return VStack(spacing: 0) {
-            WorkspaceToolbar(
-                query: $query, searchFocus: $searchFocused, keys: keys, layout: layout, settings: settings, summary: derived.summary,
-                actions: actions)
-            Rectangle().fill(Palette.line).frame(height: 1)
+            // The header is one surface of chrome, the toolbar and the capture controls on it.
+            VStack(spacing: 0) {
+                WorkspaceToolbar(
+                    query: $query, searchFocus: $searchFocused, keys: keys, layout: layout, settings: settings, summary: derived.summary,
+                    actions: actions, capture: headerIsOneRow ? captureControls(stats, inline: true) : nil)
+                if !headerIsOneRow {
+                    Rectangle().fill(Palette.line).frame(height: 1)
+                    captureControls(stats, inline: false)
+                        .frame(height: WorkspaceMetrics.stripHeight)
+                }
+            }
+            .chrome(in: Rectangle(), edge: false)
+            .overlay(alignment: .bottom) { Rectangle().fill(Palette.line).frame(height: 1) }
+            .zIndex(1)
             HStack(spacing: 0) {
                 // A column slides at its full width past the window's edge while the centre
                 // takes or gives the room, both on `Motion.column`.
                 if layout.showsSidebar {
                     HStack(spacing: 0) {
-                        LiveWorkspaceSidebar(
-                            state: capture, preview: preview, live: live, update: update, settings: settings, stats: stats,
-                            apps: apps, calendar: calendar, totalBytes: totalBytes, showsPreferences: showsPreferences,
-                            actions: actions, setShowsPreferences: { showsPreferences = $0 },
-                            filteredApp: filteredApp, setFilter: { filters.toggle(app: $0) })
-                            .frame(width: WorkspaceMetrics.sidebarWidth - 1)
-                        Rectangle().fill(Palette.line).frame(width: 1)
+                        WorkspaceSidebar(
+                            scope: activeScope, clipCount: recordings.count, favoriteCount: favoriteCount, videoCount: sessions.count,
+                            projects: projects, projectCounts: ProjectText.counts(recordings, in: projects),
+                            newProject: {
+                                // A new project is listed where the person can see it.
+                                if settings.collapsesProjects { actions.setCollapsesProjects(false) }
+                                sheet = ProjectSheetRequest(mode: .new, targets: [])
+                            },
+                            renameProject: { sheet = ProjectSheetRequest(mode: .edit($0), targets: []) },
+                            removeProject: { removing = $0 },
+                            footprint: footprint,
+                            update: update, settings: settings, showsPreferences: showsPreferences, actions: actions,
+                            choose: { choose($0) }, setShowsPreferences: { showsPreferences = $0 })
+                            .frame(width: WorkspaceMetrics.sidebarWidth)
                     }
                     .movesAsOnePiece()
                     .transition(.move(edge: .leading))
@@ -337,11 +413,13 @@ package struct WorkspacePanel: View {
                         } else if let several = derived.several {
                             SeveralClipsInspector(
                                 several: several, speed: settings.playSpeed, session: session,
-                                existing: several.existing(speed: settings.playSpeed, in: sessions), actions: actions, now: now, calendar: calendar)
+                                existing: several.existing(speed: settings.playSpeed, in: sessions), actions: actions, now: now, calendar: calendar,
+                                reorder: { selection.reorder($0) }, playback: playback)
                         } else {
                             ClipInspector(
                                 clip: derived.selected, playback: derived.selected.map { playback($0.recording) } ?? .none,
-                                speed: settings.playSpeed, actions: actions, now: now, calendar: calendar)
+                                speed: settings.playSpeed, actions: actions, now: now, calendar: calendar,
+                                notesFailure: notesFailure, titleHandle: titleHandle, titleEditing: { titleEditing = $0 })
                         }
                     }
                     .frame(width: WorkspaceMetrics.inspectorWidth - 1)
@@ -354,16 +432,32 @@ package struct WorkspacePanel: View {
         }
         .frame(minWidth: Self.minimumWidth, minHeight: WorkspaceMetrics.minimumHeight)
         .onGeometryChange(for: CGFloat.self) { WorkspaceLayout.step(for: $0.size.width) } action: { widthStep = $0 }
+        .onGeometryChange(for: Bool.self) { Self.headerIsOneRow(at: $0.size.width) } action: { headerIsOneRow = $0 }
         .background(WindowAnchor(reach: reach))
         .background(Palette.canvas)
         .environment(playing)
         .background(shortcuts)
+        .environment(\.projectContext, ProjectContext(projects: projects, create: { sheet = ProjectSheetRequest(mode: .new, targets: $0) }))
+        .sheet(item: $sheet) { request in
+            ProjectSheet(mode: request.mode, confirm: { name, colour in confirm(request, name, colour) }, cancel: { sheet = nil })
+        }
+        .confirmationDialog(
+            removing.map(ProjectText.removeTitle(for:)) ?? ProjectText.removeTitle, isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+            titleVisibility: .visible, presenting: removing
+        ) { project in
+            Button(ProjectText.removeTitle, role: .destructive) { actions.removeProject(project.id) }
+        } message: { _ in
+            Text(ProjectText.removeMessage)
+        }
         .onChange(of: derived.visibleIDs) { selection.clearIfMissing(from: derived.visible) }
         .onChange(of: query) { old, new in
+            // A filter is for clips: typing one goes back to them.
+            if WorkspaceSearch.isActive(new), activeScope == .madeVideos { scope = .all }
             askForSearchContext(
                 for: Self.contextRequests(oldQuery: old, newQuery: new, oldFilters: filters, newFilters: filters, oldRecordings: recordings, newRecordings: recordings))
         }
         .onChange(of: filters) { old, new in
+            if !new.isEmpty, activeScope == .madeVideos { scope = .all }
             askForSearchContext(
                 for: Self.contextRequests(oldQuery: query, newQuery: query, oldFilters: old, newFilters: new, oldRecordings: recordings, newRecordings: recordings))
         }
@@ -373,32 +467,54 @@ package struct WorkspacePanel: View {
         }
     }
 
-    /// The centre column: the strip when the sidebar is hidden, the clips, the bar when the
-    /// inspector is hidden and a clip is selected.
+    /// The capture controls: inside the toolbar's row, or as the row under it.
+    private func captureControls(_ stats: UsageStats, inline: Bool) -> WorkspaceStrip {
+        WorkspaceStrip(
+            state: capture, stats: stats, apps: apps, calendar: calendar, settings: settings, actions: actions,
+            filteredApp: filteredApp, setFilter: { filters.toggle(app: $0) }, live: live, preview: preview,
+            showsDetails: $showsDetails, isInline: inline)
+    }
+
+    /// The library panel chooses what the centre lists. Made videos have no clip selection.
+    /// The sheet's confirm: a new project (given to the clips it was started from), or a
+    /// rename and recolour.
+    private func confirm(_ request: ProjectSheetRequest, _ name: String, _ colour: ProjectList.Colour) {
+        switch request.mode {
+        case .new:
+            if let id = actions.newProject(name, colour), !request.targets.isEmpty { actions.setProject(request.targets, id) }
+        case .edit(let project):
+            if name != project.name { actions.renameProject(project.id, name) }
+            if colour != project.colour { actions.recolourProject(project.id, colour) }
+        }
+        sheet = nil
+    }
+
+    private func choose(_ new: LibraryScope) {
+        scope = new
+        if new == .madeVideos { selection.clear() }
+    }
+
+    /// The centre column: the clips or the made videos, and the bar when the inspector is
+    /// hidden and a clip is selected.
     private func centre(_ derived: Derived, stats: UsageStats) -> some View {
         let layout = shown
-        return VStack(spacing: 0) {
-            if layout.showsStrip {
-                VStack(spacing: 0) {
-                    WorkspaceStrip(
-                        state: capture, stats: stats, apps: apps, calendar: calendar, settings: settings, actions: actions,
-                        filteredApp: filteredApp, setFilter: { filters.toggle(app: $0) })
-                        .frame(height: WorkspaceMetrics.stripHeight)
-                    Rectangle().fill(Palette.line).frame(height: 1)
-                }
-                // A view that arrives is laid out where it will end, so a strip that only
-                // faded stood at the window's left edge, over the sidebar still sliding out
-                // (two Record buttons and two states in one place). It starts and ends a
-                // sidebar's width to the right instead, which keeps it on the centre column's
-                // moving edge.
-                .movesAsOnePiece()
-                .transition(.offset(x: WorkspaceMetrics.sidebarWidth).combined(with: .opacity))
-            }
+        // The bar floats: the clips scroll on under it and their last row stops above it.
+        return Group {
+            if activeScope == .madeVideos {
+                MadeVideosPane(
+                    notice: notice, sessions: sessions, selected: shownSession?.id, clips: derived.sections.flatMap(\.clips), actions: actions,
+                    select: { selectedSession = $0.id }, clearSelection: { clearSelection() })
+            } else {
             WorkspaceClipsPane(
-                notice: notice, sections: derived.sections, isLibraryEmpty: recordings.isEmpty, query: query,
+                notice: notice, sections: derived.sections, isLibraryEmpty: recordings.isEmpty,
+                favoritesOnly: activeScope == .favorites, hasFavorites: favoriteCount > 0,
+                projectName: scopedProject?.name, projectIsEmpty: scopedProject.map { ProjectText.counts(recordings, in: projects)[$0.id] == nil } ?? false,
+                query: query,
                 filters: filters, appChoices: appChoices, displayChoices: displayChoices, toggleApp: { filters.toggle(app: $0) },
                 toggleState: { filters.toggle($0) }, toggleChip: { filters.toggle($0) }, removeChip: { filters.takeOff($0) },
-                layout: settings.layout, selection: selection, hovered: initial.hovered, sectionIDs: derived.sectionIDs, unfolded: $unfolded, actions: actions,
+                layout: settings.layout, sort: settings.sort, setSort: { actions.setSort($0) },
+                selection: selection, hovered: initial.hovered, sectionIDs: derived.sectionIDs, unfolded: $unfolded,
+                dayChoices: $dayChoices, link: hoverLink, now: now, calendar: calendar, actions: actions,
                 select: { recording in
                     selectedSession = nil
                     click(recording, visible: derived.visibleIDs)
@@ -412,10 +528,13 @@ package struct WorkspacePanel: View {
                 selectSession: { copy in
                     selection.clear()
                     selectedSession = copy.id
-                })
+                },
+                foldsShort: settings.foldsShortClips, collapsesEarlier: settings.collapsesEarlierDays,
+                showsTimeline: settings.showsDayTimeline, showMadeVideos: { choose(.madeVideos) })
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             if layout.showsSelectionBar(hasSelection: derived.hasSelection) {
-                VStack(spacing: 0) {
-                Rectangle().fill(Palette.line).frame(height: 1)
                 Group {
                     if let several = derived.several {
                         SeveralClipsBar(
@@ -426,7 +545,6 @@ package struct WorkspacePanel: View {
                     }
                 }
                 .frame(height: WorkspaceMetrics.selectionBarHeight)
-                }
                 .movesAsOnePiece()
                 .transition(.move(edge: .bottom))
             }
@@ -474,7 +592,7 @@ package struct WorkspacePanel: View {
     }
 
     /// The keys the window answers, each bound once, here: the app has no menu bar, and the
-    /// sidebar, the strip and Preferences (in this window) bind none of their own.
+    /// library panel, the capture controls and Preferences (in this window) bind none of their own.
     enum Shortcut: CaseIterable {
         case record, preferences, escape, quit
 
@@ -497,12 +615,18 @@ package struct WorkspacePanel: View {
         }
     }
 
-    /// What Escape does: Preferences open closes them; else a focused filter field handles it
+    /// What Escape does: with the project sheet or its confirmation up, nothing (they take it
+    /// themselves); the title field being edited takes its stored text back and lets go,
+    /// and nothing else; else Preferences open closes them; else a focused filter field handles it
     /// (clears the words, then the chips, then lets go); else chips clear; else the selection clears.
     enum EscapeAction: Equatable {
-        case closePreferences, filterField, clearFilters, clearSelection
+        case sheet, titleField, closePreferences, filterField, clearFilters, clearSelection
 
-        static func choose(showsPreferences: Bool, searchFocused: Bool, hasChips: Bool = false) -> EscapeAction {
+        static func choose(
+            showsPreferences: Bool, searchFocused: Bool, hasChips: Bool = false, titleFocused: Bool = false, sheetIsUp: Bool = false
+        ) -> EscapeAction {
+            if sheetIsUp { return .sheet }
+            if titleFocused { return .titleField }
             if showsPreferences { return .closePreferences }
             if searchFocused { return .filterField }
             return hasChips ? .clearFilters : .clearSelection
@@ -526,7 +650,9 @@ package struct WorkspacePanel: View {
                 showsPreferences = true
             }
         case .escape:
-            switch EscapeAction.choose(showsPreferences: showsPreferences, searchFocused: searchFocused, hasChips: !filters.isEmpty) {
+            switch EscapeAction.choose(showsPreferences: showsPreferences, searchFocused: searchFocused, hasChips: !filters.isEmpty, titleFocused: titleEditing, sheetIsUp: sheet != nil || removing != nil) {
+            case .sheet: break
+            case .titleField: titleHandle.revert()
             case .closePreferences: showsPreferences = false
             case .filterField:
                 // The words first, then the chips, then the field lets go.
@@ -535,6 +661,12 @@ package struct WorkspacePanel: View {
             case .clearSelection: clearSelection()
             }
         case .quit: actions.quit()
+        case .place(let number):
+            // Nothing for a number with no row, or under the project sheet or its confirmation.
+            // Open Preferences stay open: the centre goes to the place beside them.
+            let places = LibraryScope.places(projects: projects)
+            guard places.indices.contains(number - 1), sheet == nil, removing == nil else { return }
+            choose(places[number - 1])
         }
     }
 
@@ -559,6 +691,11 @@ package struct WorkspacePanel: View {
     private var shortcuts: some View {
         ZStack {
             ForEach(Shortcut.allCases, id: \.self) { hiddenButton($0) }
+            // ⌘1 to ⌘9, bound whether or not a row has the number: the handler decides.
+            ForEach(1...LibraryScope.placeLimit, id: \.self) { number in
+                Button("Library place \(number)") { keys.press(.place(number)) }
+                    .keyboardShortcut(KeyEquivalent(Character("\(number)")), modifiers: .command)
+            }
         }
         .opacity(0)
         .accessibilityHidden(true)
@@ -566,8 +703,11 @@ package struct WorkspacePanel: View {
     }
 
     /// The shortcuts bound in this scene, one line each: a key twice here would be a bug.
-    static func shortcutLabels(canToggle: Bool) -> [String] {
+    static func shortcutLabels(canToggle: Bool, projects: [ProjectList.Project] = []) -> [String] {
         Shortcut.allCases.map { "shortcut: \($0.keys) \($0.title)\($0 == .record && !canToggle ? " (dimmed)" : "")" }
+            + LibraryScope.places(projects: projects).enumerated().map { index, place in
+                "shortcut: ⌘\(index + 1) \(place.projectID.flatMap { id in projects.first { $0.id == id }?.name } ?? place.title)"
+            }
     }
 
     // MARK: Words
@@ -577,40 +717,61 @@ package struct WorkspacePanel: View {
         let derived = derived()
         return Self.labels(
             capture: capture, preview: preview != nil, notice: notice, recordings: recordings, sections: derived.sections,
-            selected: derived.selected, several: derived.several, playback: derived.selected.map { playback($0.recording) } ?? .none, update: update,
+            selected: derived.selected, several: derived.several, playback: derived.selected.map { playback($0.recording) } ?? .none,
+            previewPlayback: playback, update: update,
             settings: settings, layout: shown, query: query, filters: filters, appChoices: appChoices, displayChoices: displayChoices,
-            showsPreferences: showsPreferences, stats: stats,
+            showsPreferences: showsPreferences, scope: activeScope, favoriteCount: favoriteCount, notesFailure: notesFailure, projects: projects,
+            headerIsOneRow: headerIsOneRow, stats: stats,
             apps: apps, calendar: calendar, summary: derived.summary, now: now, session: session,
-            sessions: sessions, sessionRows: derived.sessionRows, selectedSession: shownSession)
+            sessions: sessions, sessionRows: derived.sessionRows, selectedSession: shownSession, dayChoices: dayChoices,
+            unfolded: unfolded,
+            centreWidth: (initial.width ?? WorkspaceMetrics.defaultWidth) - (shown.showsSidebar ? WorkspaceMetrics.sidebarWidth : 0) - (shown.showsInspector ? WorkspaceMetrics.inspectorWidth : 0))
     }
 
     /// The same from plain values, so a tool can list the words of any state.
     package static func labels(
         capture: CaptureState, preview: Bool, notice: RecorderModel.Notice?, recordings: [Recording],
-        sections: [ClipSection], selected: Clip?, several: SeveralClips? = nil, playback: ClipPlayback, update: UpdateState?, settings: MenuSettings,
+        sections: [ClipSection], selected: Clip?, several: SeveralClips? = nil, playback: ClipPlayback,
+        previewPlayback: (Recording) -> ClipPlayback = { _ in .none }, update: UpdateState?, settings: MenuSettings,
         layout: WorkspaceLayout, query: String, filters: ClipFilters = ClipFilters(), appChoices: [String] = [],
-        displayChoices: [String] = [], showsPreferences: Bool, stats: UsageStats, apps: [SessionContext.App]?,
+        displayChoices: [String] = [], showsPreferences: Bool, scope: LibraryScope = .all, favoriteCount: Int = 0,
+        notesFailure: String? = nil, projects: [ProjectList.Project] = [], headerIsOneRow: Bool = true,
+        stats: UsageStats, apps: [SessionContext.App]?,
         calendar: Calendar, summary: String?, now: Date = Date(), session: SessionExport? = nil,
-        sessions: [SessionCopy] = [], sessionRows: [Date: [SessionCopy]] = [:], selectedSession: SessionCopy? = nil
+        sessions: [SessionCopy] = [], sessionRows: [Date: [SessionCopy]] = [:], selectedSession: SessionCopy? = nil,
+        dayChoices: [Date: Bool] = [:], unfolded: Set<Date> = [], centreWidth: CGFloat = 1000
     ) -> [String] {
         var lines = ["== toolbar"]
         lines += WorkspaceToolbar.labels(query: query, layout: layout, settings: settings, summary: summary)
+        lines.append("== capture (\(headerIsOneRow ? "in the toolbar's row" : "a row under the toolbar"))")
+        lines += WorkspaceStrip.labels(state: capture, stats: stats, settings: settings, preview: preview)
+        // What the popover holds, under its button.
+        lines += OverviewDetails.sidebarLabels(stats: stats, apps: apps, calendar: calendar, filters: true, filteredApp: filters.apps)
         if layout.showsSidebar {
             lines.append("== sidebar")
             lines += WorkspaceSidebar.labels(
-                state: capture, update: update, settings: settings, stats: stats, apps: apps, calendar: calendar,
-                totalBytes: recordings.reduce(0) { $0 + $1.bytes }, preview: preview, showsPreferences: showsPreferences,
-                filteredApp: filters.apps)
-        } else {
-            lines.append("== strip")
-            lines += WorkspaceStrip.labels(state: capture, stats: stats, settings: settings)
+                scope: scope, clipCount: recordings.count, favoriteCount: favoriteCount, videoCount: sessions.count,
+                footprint: LibraryFootprint(recordings: recordings, sessions: sessions), update: update, settings: settings,
+                showsPreferences: showsPreferences, projects: projects, projectCounts: ProjectText.counts(recordings, in: projects))
         }
+        if scope == .madeVideos {
+            lines.append("== made videos")
+            lines += MadeVideosPane.labels(sessions: sessions, selected: selectedSession?.id, notice: notice)
+        } else {
         lines.append("== clips")
         lines += WorkspaceClipsPane.labels(
-            sections: sections, isLibraryEmpty: recordings.isEmpty, query: query, filters: filters, appChoices: appChoices,
+            sections: sections, isLibraryEmpty: recordings.isEmpty,
+            favoritesOnly: scope == .favorites, hasFavorites: favoriteCount > 0,
+            projectName: projects.first { $0.id == scope.projectID }?.name,
+            projectIsEmpty: scope.projectID.map { ProjectText.counts(recordings, in: projects)[$0] == nil } ?? false, projects: projects,
+            query: query, filters: filters, appChoices: appChoices,
             displayChoices: displayChoices, layout: settings.layout, notice: notice,
             selected: Set((several?.clips ?? [selected].compactMap { $0 }).map(\.recording.id)), speed: settings.playSpeed, session: session,
-            sessions: sessions, sessionRows: sessionRows, selectedSession: selectedSession?.id)
+            sessions: sessions, sessionRows: sessionRows, selectedSession: selectedSession?.id,
+            dayChoices: dayChoices, now: now, calendar: calendar,
+            foldsShort: settings.foldsShortClips, collapsesEarlier: settings.collapsesEarlierDays,
+            showsTimeline: settings.showsDayTimeline, unfolded: unfolded, sort: settings.sort, tableWidth: centreWidth)
+        }
         if layout.showsInspector {
             lines.append("== inspector")
             if let selectedSession {
@@ -620,9 +781,11 @@ package struct WorkspacePanel: View {
             } else if let several {
                 lines += SeveralClipsInspector.labels(
                     several: several, speed: settings.playSpeed, session: session, existing: several.existing(speed: settings.playSpeed, in: sessions),
-                    now: now, calendar: calendar)
+                    now: now, calendar: calendar, projects: projects, playback: previewPlayback)
             } else {
-                lines += ClipInspector.labels(clip: selected, playback: playback, speed: settings.playSpeed, now: now, calendar: calendar)
+                lines += ClipInspector.labels(
+                    clip: selected, playback: playback, speed: settings.playSpeed, now: now, calendar: calendar, notesFailure: notesFailure,
+                    projects: projects)
             }
         } else if let several {
             lines.append("== selection bar")
@@ -633,9 +796,16 @@ package struct WorkspacePanel: View {
             lines += SelectionBar.labels(clip: selected, speed: settings.playSpeed)
         }
         lines.append("== shortcuts")
-        lines += shortcutLabels(canToggle: capture.canToggle)
+        lines += shortcutLabels(canToggle: capture.canToggle, projects: projects)
         return lines
     }
+}
+
+/// A request for the project sheet: a new project (the clips it is made for get it), or a rename.
+struct ProjectSheetRequest: Identifiable {
+    let id = UUID()
+    let mode: ProjectSheet.Mode
+    let targets: [Recording]
 }
 
 private extension View {

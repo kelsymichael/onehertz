@@ -2,10 +2,13 @@ import AppKit
 import OneHertzCore
 import SwiftUI
 
-/// The compact strip under the toolbar while the sidebar is hidden: Record (⌘R), the display's
-/// name, today's total, and "Stats & Display", which opens a popover. It shows no value that
-/// changes every second, so it takes plain values: while recording it names the state
-/// ("Recording") but has no clock, because the panel gives it no `live` closure.
+/// The capture controls, always in the window's header: Record (⌘R), Pause, the display's
+/// name, the state and the recording's clock, today's total, and "Stats & Display", which
+/// opens a popover (the live preview while recording, the display picker, the overview).
+/// In a wide window it sits inside the toolbar's row (`isInline`); in a narrower one it is
+/// a row of its own under the toolbar. The strip itself reads no value that changes every
+/// second: the clock (`LiveClock`) and the popover's preview (`LivePreviewCard`) are the
+/// leaves that call `live`.
 struct WorkspaceStrip: View {
     let state: CaptureState
     let stats: UsageStats
@@ -16,37 +19,55 @@ struct WorkspaceStrip: View {
     /// The app the clips are filtered by, and how an app's row in the popover sets the filter.
     var filteredApp: Set<String> = []
     var setFilter: ((String) -> Void)? = nil
-
-    @State private var showsDetails = false
+    /// Reads a recording's live values; called only by the clock and the popover's preview.
+    var live: (@MainActor () -> LiveCapture)? = nil
+    var preview: CGImage? = nil
+    /// Whether the popover is open. The panel keeps it, so a header that moves between one
+    /// row and two keeps the popover's state.
+    @Binding var showsDetails: Bool
+    /// Inside the toolbar's row: no padding or background of its own, and one arrangement.
+    var isInline = false
 
     static let detailsTitle = "Stats & Display"
     static let detailsHelp = "Show the overview and choose the display"
 
     /// What the strip shows at a width, widest first. The display's name is cut with an ellipsis first
     /// (inside every arrangement, down to `nameIdealWidth`); then "Stats & Display" becomes
-    /// its icon. Record never shrinks.
+    /// its icon; then today's total goes (it is in the popover), then the display's name
+    /// (also there). Record, Pause, the state and the clock never go.
     struct Arrangement: Equatable {
         var detailsAreLabelled = true
+        var showsToday = true
+        var showsName = true
 
-        static let ordered: [Arrangement] = [Arrangement(), Arrangement(detailsAreLabelled: false)]
+        static let ordered: [Arrangement] = [
+            Arrangement(), Arrangement(detailsAreLabelled: false),
+            Arrangement(detailsAreLabelled: false, showsToday: false),
+            Arrangement(detailsAreLabelled: false, showsToday: false, showsName: false),
+        ]
         static var narrowest: Arrangement { ordered[ordered.count - 1] }
     }
 
     static let nameIdealWidth: CGFloat = 90
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            ForEach(Arrangement.ordered.indices, id: \.self) { row(Arrangement.ordered[$0]) }
+        if isInline {
+            row(Arrangement())
+        } else {
+            ViewThatFits(in: .horizontal) {
+                ForEach(Arrangement.ordered.indices, id: \.self) { row(Arrangement.ordered[$0]) }
+            }
+            .padding(.horizontal, 14)
+            .frame(maxHeight: .infinity)
         }
-        .padding(.horizontal, 14)
-        .frame(maxHeight: .infinity)
-        .background(Palette.strip)
     }
 
-    /// The popover's content, unchanged.
+    /// The popover's content: the preview while there is a recording, then the display and
+    /// the overview. The preview exists, and reads, only while the popover is open.
     private var details: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                if Self.showsPreview(state) { LivePreviewCard(state: state, preview: preview, live: live) }
                 DisplayButton(state: state, choose: actions.chooseDisplay)
                 OverviewDetails(
                     stats: stats, apps: apps, calendar: calendar, style: .sidebar, filteredApp: filteredApp,
@@ -62,24 +83,29 @@ struct WorkspaceStrip: View {
     func row(_ arrangement: Arrangement) -> some View {
         HStack(spacing: 8) {
             Button(state.recordTitle) { actions.toggleRecording() }
-                .buttonStyle(StripRecordStyle(isRecording: state.isRecording))
+                .buttonStyle(RecordButtonStyle(isRecording: state.isRecording, height: .regular, fills: false))
                 .fixedSize()
                 .disabled(!state.canToggle)
                 .help(state.recordHelp)
-            if state.offersPause { PauseButton(state: state, height: 28, isCompact: true, action: actions.togglePause) }
+            if state.offersPause { PauseButton(state: state, height: .regular, isCompact: true, action: actions.togglePause) }
             HStack(spacing: 5) {
-                Text(Self.displayName(state))
-                    .font(.paneFont(11.5, .medium))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(idealWidth: Self.nameIdealWidth)
+                if arrangement.showsName {
+                    Text(Self.displayName(state))
+                        .font(.paneFont(11.5, .medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(idealWidth: Self.nameIdealWidth)
+                }
                 Group {
                     if let status = Self.statusText(state) {
-                        Text("·").opacity(0.5)
+                        if arrangement.showsName { Text("·").opacity(0.5) }
                         Text(status).foregroundStyle(state.isPaused ? Color.orange : state.isRecording ? Color.red : .secondary)
+                        if Self.showsClock(state) { LiveClock(state: state, live: live) }
                     }
-                    Text("·").opacity(0.5)
-                    Text(Self.todayText(stats))
+                    if arrangement.showsToday {
+                        if arrangement.showsName || Self.statusText(state) != nil { Text("·").opacity(0.5) }
+                        Text(Self.todayText(stats))
+                    }
                 }
                 .font(.paneFont(11.5))
                 .foregroundStyle(.secondary)
@@ -87,22 +113,15 @@ struct WorkspaceStrip: View {
                 .fixedSize()
             }
             .padding(.leading, 4)
-            Spacer(minLength: 8)
+            if !isInline { Spacer(minLength: 8) }
             Button { showsDetails.toggle() } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "chart.bar").font(.paneFont(12))
-                    if arrangement.detailsAreLabelled { Text(Self.detailsTitle).font(.paneFont(11, .medium)).lineLimit(1) }
-                }
-                .foregroundStyle(Self.link)
-                .padding(.horizontal, arrangement.detailsAreLabelled ? 8 : 0)
-                .frame(minWidth: arrangement.detailsAreLabelled ? 0 : 28, minHeight: 25)
-                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(showsDetails ? WorkspaceToolbar.activeFill : WorkspaceToolbar.fieldFill))
-                .fixedSize()
+                // The toolbar's own look (the Finder button): the accent colour, a symbol and a label.
+                ControlLabel(arrangement.detailsAreLabelled ? Self.detailsTitle : nil, symbol: "chart.bar.xaxis")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.control(
+                .quiet, width: arrangement.detailsAreLabelled ? nil : ControlHeight.regular.points, isOn: showsDetails,
+                tint: .accentColor, padding: 8))
+            .fixedSize()
             // Anchored to the button itself, so the arrow points at it. Only the arrangement ViewThatFits
             // shows is in the view tree, and `showsDetails` lives in the strip, so a resize that swaps
             // arrangements keeps the state and the new button presents it.
@@ -113,10 +132,6 @@ struct WorkspaceStrip: View {
     }
 
     /// The deeper blue of the design's "Stats & Display".
-    private static let link = Palette.adaptive(
-        light: NSColor(srgbRed: 0.212, green: 0.384, blue: 0.89, alpha: 1),
-        dark: NSColor(srgbRed: 0.45, green: 0.62, blue: 1, alpha: 1))
-
     static func displayName(_ state: CaptureState) -> String { state.display?.name ?? "Main display" }
 
     /// "Recording", "Saving…" and so on while not at rest; nil when ready.
@@ -130,40 +145,55 @@ struct WorkspaceStrip: View {
         return "\(total) today"
     }
 
-    static func labels(state: CaptureState, stats: UsageStats, settings: MenuSettings) -> [String] {
+    /// The clock runs with a recording: while recording, paused or saving.
+    static func showsClock(_ state: CaptureState) -> Bool {
+        state.isRecording || state.phase == .saving
+    }
+
+    /// The popover leads with the preview card while there is a recording to preview.
+    static func showsPreview(_ state: CaptureState) -> Bool { state.phase != .ready }
+
+    static func labels(state: CaptureState, stats: UsageStats, settings: MenuSettings, preview: Bool = false) -> [String] {
         var lines = [
             "button: \(state.recordTitle) (⌘R)\(state.canToggle ? "" : " (dimmed)"); help: \(state.recordHelp)"
         ]
         lines += PauseButton.labels(state: state)
         lines.append("display: \(displayName(state))")
         if let status = statusText(state) { lines.append("state: \(status)") }
+        if showsClock(state) { lines.append("clock: \(Format.clock(state.elapsed))") }
         lines.append("today: \(todayText(stats))")
-        lines.append("button: \(detailsTitle) (help: \(detailsHelp); opens a popover: display picker, overview; an app's row filters the clips)")
+        lines.append("button: \(detailsTitle) (help: \(detailsHelp); opens a popover: \(showsPreview(state) ? "preview, " : "")display picker, overview; an app's row filters the clips)")
+        if showsPreview(state) { lines += PreviewCard.labels(state: state, hasImage: preview).map { "  popover \($0)" } }
         return lines
     }
 }
 
-/// Record / Stop Capture at the strip's height: the same look as `RecordButtonStyle`, 28 pt tall.
-private struct StripRecordStyle: ButtonStyle {
-    let isRecording: Bool
-    @Environment(\.isEnabled) private var isEnabled
+/// The recording's clock in the header. It alone reads the live values there, so the
+/// model's once-a-second writes redraw this text and nothing around it; while the window
+/// is not on screen it reads nothing.
+struct LiveClock: View {
+    let state: CaptureState
+    let live: (@MainActor () -> LiveCapture)?
+    @State private var windowShown = true
 
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 6) {
-            if isRecording {
-                RoundedRectangle(cornerRadius: 2, style: .continuous).fill(.white).frame(width: 8, height: 8)
-            } else {
-                Circle().fill(.red).frame(width: 8, height: 8)
-            }
-            configuration.label
-        }
-        .font(.paneFont(12, .semibold))
-        .foregroundStyle(isRecording ? Color.white : Palette.onPrimary)
-        .padding(.horizontal, 12)
-        .frame(height: 28)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(isRecording ? Color.red : Color.primary))
-        .opacity(configuration.isPressed ? 0.8 : isEnabled ? 1 : 0.45)
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    var body: some View {
+        let elapsed = (windowShown ? live?().elapsed : nil) ?? state.elapsed
+        Text(Format.clock(elapsed))
+            .monospacedDigit()
+            .background(WindowVisibility { windowShown = $0 })
+            .accessibilityLabel("Recorded \(Format.clock(elapsed))")
     }
 }
 
+/// The preview card at the head of the "Stats & Display" popover, reading the newest frame
+/// itself. It is made only while the popover is open.
+struct LivePreviewCard: View {
+    let state: CaptureState
+    let preview: CGImage?
+    let live: (@MainActor () -> LiveCapture)?
+
+    var body: some View {
+        let now = live?()
+        PreviewCard(state: now.map { state.with($0) } ?? state, image: now.map(\.preview) ?? preview)
+    }
+}

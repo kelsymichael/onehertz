@@ -163,7 +163,7 @@ struct CapturePane: View {
                     .keyboardShortcut("r", modifiers: .command)
                     .help(state.recordHelp)
                     .accessibilityLabel(state.recordTitle)
-                if state.offersPause { PauseButton(state: state, height: 36, action: actions.togglePause) }
+                if state.offersPause { PauseButton(state: state, height: .large, action: actions.togglePause) }
             }
             DisplayButton(state: state, choose: actions.chooseDisplay)
             VStack(alignment: .leading, spacing: 7) {
@@ -429,9 +429,7 @@ struct DisplayButton: View {
             } label: {
                 face(display.name)
             }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
+            .controlMenu()
             .help(CaptureState.displayHelp)
         } else {
             HStack(spacing: 6) {
@@ -449,23 +447,10 @@ struct DisplayButton: View {
     }
 
     private func face(_ name: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "display")
-                .foregroundStyle(.secondary)
-            Text(name)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: .infinity)
-            Image(systemName: "chevron.up.chevron.down")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
+        MenuFace(fills: true) {
+            Image(systemName: "display").foregroundStyle(.secondary)
+            Text(name).truncationMode(.middle)
         }
-        .font(.callout.weight(.medium))
-        .padding(.horizontal, 10)
-        .frame(height: 28)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.card))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.edge))
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
 
@@ -473,7 +458,7 @@ struct DisplayButton: View {
 /// stops the capture and keeps the clip open, so one sitting with breaks is one clip.
 struct PauseButton: View {
     let state: CaptureState
-    var height: CGFloat = 36
+    var height: ControlHeight = .large
     /// Only the icon, for the strip.
     var isCompact = false
     let action: @MainActor () -> Void
@@ -481,19 +466,13 @@ struct PauseButton: View {
     var body: some View {
         Button { action() } label: {
             HStack(spacing: 6) {
-                Image(systemName: state.isPaused ? "play.fill" : "pause.fill").font(.paneFont(height > 30 ? 11 : 10))
-                if !isCompact { Text(state.pauseTitle).font(.paneFont(height > 30 ? 13 : 12, .semibold)).lineLimit(1).fixedSize() }
+                Image(systemName: state.isPaused ? "play.fill" : "pause.fill").font(.paneFont(height == .large ? 11 : 10))
+                if !isCompact { Text(state.pauseTitle).fixedSize() }
             }
-            .foregroundStyle(state.isPaused ? Color.white : Color.primary)
-            .padding(.horizontal, isCompact ? 0 : 12)
-            .frame(minWidth: isCompact ? height + 4 : 0)
-            .frame(height: height)
-            .background(
-                RoundedRectangle(cornerRadius: height > 30 ? 10 : 8, style: .continuous)
-                    .fill(state.isPaused ? Color.orange : Palette.well))
-            .contentShape(RoundedRectangle(cornerRadius: height > 30 ? 10 : 8, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.control(
+            state.isPaused ? .attention : .quiet, height: height, width: isCompact ? height.points + 4 : nil,
+            tint: state.isPaused ? nil : .primary, padding: 12))
         .help(state.pauseHelp)
         .accessibilityLabel(state.pauseTitle)
     }
@@ -509,33 +488,24 @@ struct RecordButtonStyle: ButtonStyle {
     let isRecording: Bool
     /// A shorter title to show when the button's own does not fit with its margins.
     var shortTitle: String?
-    @Environment(\.isEnabled) private var isEnabled
+    /// Large and as wide as the pane in the menu-bar panel; regular and its own width in the header.
+    var height: ControlHeight = .large
+    var fills = true
 
     func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 8) {
+        let dot: CGFloat = height == .large ? 9 : 8
+        return HStack(spacing: height == .large ? 8 : 6) {
             if isRecording {
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(.white)
-                    .frame(width: 9, height: 9)
+                RoundedRectangle(cornerRadius: 2, style: .continuous).fill(.white).frame(width: dot, height: dot)
             } else {
-                Circle()
-                    .fill(.red)
-                    .frame(width: 9, height: 9)
+                Circle().fill(.red).frame(width: dot, height: dot)
             }
             ViewThatFits(in: .horizontal) {
                 configuration.label.lineLimit(1)
                 if let shortTitle { Text(shortTitle).lineLimit(1) }
             }
         }
-        .font(.body.weight(.semibold))
-        .foregroundStyle(isRecording ? Color.white : Palette.onPrimary)
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity)
-        .frame(height: 36)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(isRecording ? Color.red : Color.primary))
-        .opacity(configuration.isPressed ? 0.8 : isEnabled ? 1 : 0.45)
-        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .modifier(ControlSurface(
+            kind: isRecording ? .stop : .record, height: height, fills: fills, padding: 12, isPressed: configuration.isPressed))
     }
 }

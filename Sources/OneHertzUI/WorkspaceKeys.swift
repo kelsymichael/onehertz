@@ -11,8 +11,10 @@ import SwiftUI
 /// pass of `WorkspacePanel.body` to act on the values of that pass.
 @MainActor
 package final class WorkspaceKeys {
-    package enum Key: CaseIterable, Sendable {
+    package enum Key: Hashable, Sendable {
         case sidebar, inspector, filter, record, preferences, escape, quit
+        /// ⌘1 to ⌘9: a place in the library panel, counted from 1 (`LibraryScope.places`).
+        case place(Int)
     }
 
     /// What a key does now. Set by the newest pass of the panel's body.

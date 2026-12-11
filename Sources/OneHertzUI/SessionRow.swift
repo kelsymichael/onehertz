@@ -117,6 +117,8 @@ struct SessionButton: View {
     var existing: SessionCopy?
     let make: @MainActor ([Recording]) -> Void
     var play: @MainActor (URL) -> Void = { _ in }
+    /// Draws only this step, when a heading steps the button and its neighbour down together.
+    var onlyStep: Step?
 
     enum Step: CaseIterable { case full, short, icon }
 
@@ -145,7 +147,7 @@ struct SessionButton: View {
             // An existing video opens whatever else is being made.
             let off = session != nil && existing == nil
             ViewThatFits(in: .horizontal) {
-                ForEach(Step.allCases, id: \.self) { step in
+                ForEach(onlyStep.map { [$0] } ?? Step.allCases, id: \.self) { step in
                     capsule(step, seconds: seconds)
                 }
             }
@@ -163,14 +165,7 @@ struct SessionButton: View {
                 Image(systemName: existing == nil ? "film.stack" : "play.rectangle").font(.paneFont(10.5, .medium))
                 if let text { Text(text).lineLimit(1) }
             }
-            .font(.paneFont(11, .medium))
-            .foregroundStyle(.primary.opacity(0.8))
-            .padding(.horizontal, text == nil ? 7 : 9)
-            .padding(.vertical, 3)
-            .background(Capsule().fill(Palette.well))
-            .overlay(Capsule().strokeBorder(Palette.line, lineWidth: 1))
-            .contentShape(Capsule())
-            .fixedSize()
+            .capsuleControl(iconOnly: text == nil)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(text ?? SessionText.headingTitle)
@@ -196,6 +191,10 @@ struct SessionRow: View {
     let copy: SessionCopy
     /// Selected: the inspector shows this video.
     var isSelected = false
+    /// The video's recordings that are still listed, in play order: the row's pictures.
+    var clips: [Clip] = []
+    /// Asks for a clip's picture when the row comes into view.
+    var appear: @MainActor (Recording) -> Void = { _ in }
     var select: @MainActor () -> Void = {}
     var play: @MainActor (URL) -> Void = { _ in }
     var reveal: @MainActor (URL) -> Void = { _ in }
@@ -221,12 +220,7 @@ struct SessionRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "film.stack")
-                .font(.paneFont(15, .medium))
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 34, height: 34)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.selectionFill))
-                .accessibilityHidden(true)
+            mark
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(SessionText.rowTitle).font(.paneFont(12.5, .semibold)).lineLimit(1)
@@ -239,7 +233,19 @@ struct SessionRow: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
+            .layoutPriority(1)
             Spacer(minLength: 4)
+            if !clips.isEmpty {
+                // As many pictures as the row has room for beside its words; none at the narrowest.
+                ViewThatFits(in: .horizontal) {
+                    ForEach(Self.filmSteps, id: \.self) { count in
+                        SessionFilm(clips: clips, total: copy.clipCount, shown: count)
+                    }
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                .padding(.trailing, 4)
+                .onAppear { for clip in clips.prefix(Self.filmSteps[0]) where !clip.recording.isInProgress { appear(clip.recording) } }
+            }
             iconButton("play.fill", label: "Play", help: SessionText.playHelp) { play(copy.url) }
             iconButton("folder", label: "Show in Finder", help: SessionText.revealHelp) { reveal(copy.url) }
         }
@@ -257,6 +263,18 @@ struct SessionRow: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
+    /// How many pictures the film shows, widest first.
+    static let filmSteps = [6, 4, 2, 1]
+
+    private var mark: some View {
+        Image(systemName: "film.stack")
+            .font(.paneFont(15, .medium))
+            .foregroundStyle(Color.accentColor)
+            .frame(width: 34, height: 34)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.selectionFill))
+            .accessibilityHidden(true)
+    }
+
     private func iconButton(_ symbol: String, label: String, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
@@ -269,5 +287,39 @@ struct SessionRow: View {
         .buttonStyle(.plain)
         .help(help)
         .accessibilityLabel(label)
+    }
+}
+
+/// A made video's clips as one strip of film: the first few pictures in play order, joined,
+/// then "+4" when there are more. A picture of what went in, not a control.
+struct SessionFilm: View {
+    let clips: [Clip]
+    /// How many clips the video holds, listed or not.
+    let total: Int
+    /// How many pictures to draw at most.
+    let shown: Int
+
+    static let frame = CGSize(width: 58, height: 36)
+
+    var body: some View {
+        let pictured = Array(clips.prefix(shown))
+        let more = total - pictured.count
+        HStack(spacing: 1.5) {
+            ForEach(pictured, id: \.recording.id) { clip in
+                ClipPicture(image: clip.details.picture)
+                    .frame(width: Self.frame.width, height: Self.frame.height)
+                    .clipped()
+            }
+            if more > 0 {
+                Text("+\(more)")
+                    .font(.paneFont(11, .semibold).monospacedDigit()).foregroundStyle(.white.opacity(0.9))
+                    .frame(width: 34, height: Self.frame.height)
+            }
+        }
+        .padding(3)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.black.opacity(0.82)))
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .fixedSize()
+        .accessibilityHidden(true)
     }
 }

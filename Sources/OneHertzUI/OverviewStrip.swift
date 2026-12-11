@@ -23,6 +23,10 @@ struct OverviewStrip: View {
         VStack(alignment: .leading, spacing: 0) {
             Button(action: toggle) {
                 HStack(alignment: .bottom, spacing: 14) {
+                    DisclosureChevron(isOpen: isOpen)
+                        .foregroundStyle(.tertiary)
+                        .padding(.bottom, 4)
+                        .padding(.trailing, -6)
                     ForEach(Self.figures(stats), id: \.title) { figure in
                         VStack(alignment: .leading, spacing: 1) {
                             Text(figure.title)
@@ -43,10 +47,6 @@ struct OverviewStrip: View {
                         help: stats.days.map { "\(Self.dayName($0.start, calendar)): \(UsageStats.duration($0.seconds))" },
                         highlight: stats.days.count - 1, height: 26)
                         .frame(minWidth: 40, maxWidth: 180)
-                    Image(systemName: isOpen ? "chevron.up" : "chevron.down")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                        .padding(.bottom, 4)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)

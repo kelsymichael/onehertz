@@ -47,6 +47,10 @@ package final class WorkspaceDerivedCache {
         var drawsLivePicture: Bool
         /// The made one-video files, which the rows at the head of a day come from.
         var sessions: [SessionCopy] = []
+        /// Whether a day's brief clips fold into one line: decided when the sections are made.
+        var foldsShort = true
+        /// What the library panel lists: Favorites narrows in the filter pass, as a chip does.
+        var scope = LibraryScope.all
     }
 
     struct Value {
@@ -91,6 +95,7 @@ package final class WorkspaceDerivedCache {
         plain.query = ""
         plain.filters = ClipFilters()
         plain.unfolded = []
+        plain.scope = .all
         if let base, baseKey == plain { return base }
         bases += 1
         let made = make()
@@ -116,13 +121,15 @@ package final class WorkspaceDerivedCache {
         recordings: [Recording], details: (Recording) -> ClipDetails,
         exporting: (Recording) -> (kind: RecordingLibrary.Copy.Kind, fraction: Double)?,
         sort: ClipSort, primary: RecordingLibrary.Copy.Kind, query: String, filters: ClipFilters = ClipFilters(),
-        unfolded: Set<Date>, now: Date, calendar: Calendar, drawsLivePicture: Bool, sessions: [SessionCopy] = []
+        unfolded: Set<Date>, now: Date, calendar: Calendar, drawsLivePicture: Bool, sessions: [SessionCopy] = [],
+        foldsShort: Bool = true, scope: LibraryScope = .all
     ) -> Key {
         Key(
             recordings: recordings,
             clips: recordings.map { ClipStamp(details: details($0), export: exporting($0)) },
             sort: sort, primary: primary, query: query, filters: filters, unfolded: unfolded,
-            day: calendar.startOfDay(for: now), calendar: calendar, drawsLivePicture: drawsLivePicture, sessions: sessions)
+            day: calendar.startOfDay(for: now), calendar: calendar, drawsLivePicture: drawsLivePicture, sessions: sessions,
+            foldsShort: foldsShort, scope: scope)
     }
 
     /// The cached value for `key`, or `make()`'s, kept.

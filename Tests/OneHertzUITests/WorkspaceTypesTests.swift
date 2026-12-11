@@ -210,9 +210,7 @@ import Testing
 
     @Test func theLayoutDecidesWhichPartsAreShown() {
         var layout = WorkspaceLayout()
-        #expect(!layout.showsStrip && !layout.showsSelectionBar(hasSelection: true))
-        layout.showsSidebar = false
-        #expect(layout.showsStrip)
+        #expect(!layout.showsSelectionBar(hasSelection: true))
         layout.showsInspector = false
         #expect(layout.showsSelectionBar(hasSelection: true) && !layout.showsSelectionBar(hasSelection: false))
         #expect(WorkspaceMetrics.everyColumnWidth == WorkspaceMetrics.sidebarWidth + WorkspaceMetrics.centreMinimumWidth + WorkspaceMetrics.inspectorWidth)
@@ -298,9 +296,15 @@ import Testing
         let bar = sections(WorkspaceMetrics.everyColumnWidth - 1)
         #expect(bar.contains("== sidebar") && !bar.contains("== inspector"))
         let strip = sections(Self.sidebarOnly.fittingWidth - 1)
-        #expect(strip.contains("== strip") && !strip.contains("== inspector"))
+        #expect(!strip.contains("== sidebar") && !strip.contains("== inspector"))
         // Closed by the person: closed at any width.
-        #expect(sections(4000, Self.neither).contains("== strip") && !sections(4000, Self.neither).contains("== inspector"))
+        #expect(!sections(4000, Self.neither).contains("== sidebar") && !sections(4000, Self.neither).contains("== inspector"))
+        // The capture controls are in the header at every width: in the toolbar's row from
+        // `oneRowHeaderWidth`, a row of their own under it.
+        let one = WorkspaceMetrics.oneRowHeaderWidth
+        #expect(sections(nil).contains("== capture (in the toolbar's row)") && sections(one).contains("== capture (in the toolbar's row)"))
+        #expect(sections(one - 1).contains("== capture (a row under the toolbar)"))
+        #expect(sections(440, Self.neither).contains("== capture (a row under the toolbar)"))
     }
 
     // MARK: Words

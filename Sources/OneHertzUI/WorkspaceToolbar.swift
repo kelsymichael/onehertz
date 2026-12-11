@@ -35,6 +35,8 @@ struct WorkspaceToolbar: View {
     let settings: MenuSettings
     let summary: String?
     let actions: MenuActions
+    /// The capture controls, when the window is wide enough to hold them in this row.
+    var capture: WorkspaceStrip? = nil
     @Environment(\.trafficLightInset) private var inset
 
     /// What the bar shows at a width, widest first. The filter field shrinks first (192 to
@@ -59,7 +61,6 @@ struct WorkspaceToolbar: View {
         }
         .padding(.horizontal, 12)
         .frame(height: WorkspaceMetrics.toolbarHeight)
-        .background(Palette.toolbar)
         .background(WindowDragArea())
         .background(
             // ⌘F puts the cursor in the filter field.
@@ -81,6 +82,10 @@ struct WorkspaceToolbar: View {
                     .fixedSize()
                     .help(summary ?? "")
             }
+            if let capture {
+                Rectangle().fill(Palette.line).frame(width: 1, height: 16).padding(.horizontal, 2)
+                capture
+            }
             Spacer(minLength: 8)
             filterField
             LayoutSwitch(layout: settings.layout, choose: actions.setLayout)
@@ -98,14 +103,9 @@ struct WorkspaceToolbar: View {
         sends: WorkspaceKeys.Key
     ) -> some View {
         Button { keys.press(sends) } label: {
-            Image(systemName: symbol)
-                .font(.paneFont(14))
-                .foregroundStyle(on ? Color.primary : Color.secondary)
-                .frame(width: WorkspaceMetrics.toolbarButtonSize, height: WorkspaceMetrics.toolbarButtonSize)
-                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(on ? Self.activeFill : Color.clear))
-                .contentShape(Rectangle())
+            Image(systemName: symbol).font(.paneFont(14))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.controlIcon(.bare, isOn: on))
         .keyboardShortcut(key, modifiers: modifiers)
         .help(help)
         .accessibilityLabel(label)
@@ -133,8 +133,8 @@ struct WorkspaceToolbar: View {
         }
         .padding(.horizontal, 8)
         .frame(minWidth: WorkspaceMetrics.searchFieldMinimumWidth, idealWidth: WorkspaceMetrics.searchFieldMinimumWidth, maxWidth: WorkspaceMetrics.searchFieldWidth)
-        .frame(height: 26)
-        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Self.fieldFill))
+        .frame(height: ControlHeight.regular.points)
+        .background(ControlMetrics.shape.fill(Palette.well))
     }
 
     private func sortMenu(labelled: Bool) -> some View {
@@ -145,15 +145,15 @@ struct WorkspaceToolbar: View {
             .pickerStyle(.inline)
             .labelsHidden()
         } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "chevron.up.chevron.down").font(.paneFont(10, .medium))
-                if labelled { Text(settings.sort.shortTitle).font(.paneFont(11, .medium)).lineLimit(1) }
+            MenuFace(
+                kind: .bare, width: labelled ? nil : WorkspaceMetrics.toolbarButtonSize,
+                tint: settings.sort == .newest ? nil : Palette.length, padding: 6, showsChevron: labelled
+            ) {
+                // The words say it is the sort; the arrows stand for them where they do not fit.
+                if labelled { Text(settings.sort.shortTitle) } else { Image(systemName: "arrow.up.arrow.down") }
             }
-            .frame(minWidth: labelled ? 0 : WorkspaceMetrics.toolbarButtonSize, minHeight: WorkspaceMetrics.toolbarButtonSize)
-            .foregroundStyle(settings.sort == .newest ? Color.secondary : Palette.length)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .controlMenu()
         .fixedSize()
         .help(labelled ? Self.sortHelp : "\(Self.sortHelp): \(settings.sort.title)")
         .accessibilityLabel(Self.sortHelp)
@@ -161,27 +161,13 @@ struct WorkspaceToolbar: View {
 
     private func finderButton(labelled: Bool) -> some View {
         Button { actions.openFolder() } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "folder").font(.paneFont(12))
-                if labelled { Text(Self.finderTitle).font(.paneFont(12, .medium)).lineLimit(1) }
-            }
-            .foregroundStyle(Color.accentColor)
-            .padding(.horizontal, labelled ? 8 : 0)
-            .frame(minWidth: labelled ? 0 : WorkspaceMetrics.toolbarButtonSize, minHeight: 24)
-            .contentShape(Rectangle())
-            .fixedSize()
+            ControlLabel(labelled ? Self.finderTitle : nil, symbol: "folder")
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.control(.bare, width: labelled ? nil : WorkspaceMetrics.toolbarButtonSize, tint: .accentColor, padding: 6))
+        .fixedSize()
         .help(Self.finderHelp)
         .accessibilityLabel(Self.finderTitle)
     }
-
-    // MARK: Colours
-
-    /// A toggle that is on: the design's black at 8 %, white at 12 % in the dark.
-    static let activeFill = Palette.adaptive(light: NSColor(white: 0, alpha: 0.08), dark: NSColor(white: 1, alpha: 0.12))
-    /// Behind the filter field: black at 5 %.
-    static let fieldFill = Palette.adaptive(light: NSColor(white: 0, alpha: 0.05), dark: NSColor(white: 1, alpha: 0.08))
 
     // MARK: Words
 

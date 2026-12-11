@@ -1,118 +1,55 @@
 import AppKit
-import CoreGraphics
 import OneHertzCore
 import SwiftUI
 
-/// The sidebar, reading the live values itself when it is given them: this view, not the
-/// panel around it, is what the model's once-a-second writes redraw. The overview's charts
-/// are an `Equatable` view of plain values, so SwiftUI skips them on every such redraw.
-struct LiveWorkspaceSidebar: View {
-    let state: CaptureState
-    let preview: CGImage?
-    let live: (@MainActor () -> LiveCapture)?
-    let update: UpdateState?
-    let settings: MenuSettings
-    let stats: UsageStats
-    let apps: [SessionContext.App]?
-    let calendar: Calendar
-    /// The masters' total size, for the footer.
-    let totalBytes: Int
-    let showsPreferences: Bool
-    let actions: MenuActions
-    let setShowsPreferences: (Bool) -> Void
-    /// The app the clips are filtered by, and how an app's row sets the filter.
-    var filteredApp: Set<String> = []
-    var setFilter: ((String) -> Void)? = nil
-
-    /// Whether this window is on screen (shown, not fully covered, not closed). While it is
-    /// not, the live values are not read, so the once-a-second writes redraw nothing here.
-    @State private var windowShown = true
-
-    var body: some View {
-        let now = windowShown ? live?() : nil
-        let shown = now.map { state.with($0) } ?? state
-        SidebarFrame(
-            state: state, update: update, settings: settings, stats: stats, apps: apps, calendar: calendar,
-            totalBytes: totalBytes, showsPreferences: showsPreferences, actions: actions,
-            setShowsPreferences: setShowsPreferences, filteredApp: filteredApp, setFilter: setFilter
-        ) {
-            PreviewCard(state: shown, image: now.map(\.preview) ?? preview)
-        }
-        .background(WindowVisibility { windowShown = $0 })
-    }
-}
-
-/// State, preview card, Record, display picker, the always-open overview and the footer
-/// ("3.04 GB", Quit). The gear swaps it for `PreferencesPane`.
+/// The left panel: the library. What the centre column lists (every clip, the made
+/// videos), what the library takes on disk, the update status, Preferences and Quit. The
+/// gear swaps it for `PreferencesPane`. It shows nothing about the capture, which lives in
+/// the window's header (`WorkspaceStrip`), and so reads no value that changes every second.
 struct WorkspaceSidebar: View {
-    let state: CaptureState
-    let preview: CGImage?
+    let scope: LibraryScope
+    /// How many clips and how many made videos the library holds.
+    let clipCount: Int
+    /// How many recordings are marked to keep.
+    var favoriteCount = 0
+    let videoCount: Int
+    /// The projects in list order and how many recordings name each, by id.
+    var projects: [ProjectList.Project] = []
+    var projectCounts: [String: Int] = [:]
+    var newProject: () -> Void = {}
+    var renameProject: (ProjectList.Project) -> Void = { _ in }
+    var removeProject: (ProjectList.Project) -> Void = { _ in }
+    let footprint: LibraryFootprint
     let update: UpdateState?
     let settings: MenuSettings
-    let stats: UsageStats
-    let apps: [SessionContext.App]?
-    let calendar: Calendar
-    let totalBytes: Int
     let showsPreferences: Bool
     let actions: MenuActions
+    let choose: (LibraryScope) -> Void
     let setShowsPreferences: (Bool) -> Void
-    /// The app the clips are filtered by, and how an app's row sets the filter.
-    var filteredApp: Set<String> = []
-    var setFilter: ((String) -> Void)? = nil
 
-    var body: some View {
-        SidebarFrame(
-            state: state, update: update, settings: settings, stats: stats, apps: apps, calendar: calendar,
-            totalBytes: totalBytes, showsPreferences: showsPreferences, actions: actions,
-            setShowsPreferences: setShowsPreferences, filteredApp: filteredApp, setFilter: setFilter
-        ) {
-            PreviewCard(state: state, image: preview)
-        }
-    }
+    static let heading = "Library"
 
+    /// A heading's help and what VoiceOver reads as its state.
+    static func sectionHelp(_ title: String, collapsed: Bool) -> String { collapsed ? "Show \(title)" : "Hide \(title)" }
+    static let openValue = "open"
+    static let closedValue = "closed"
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    static let preferencesTitle = "Preferences"
     static let preferencesHelp = "Preferences (⌘,)"
     static let quitHelp = "Quit OneHertz (⌘Q)"
 
-    /// What a person reads in the sidebar, in order.
-    static func labels(
-        state: CaptureState, update: UpdateState?, settings: MenuSettings, stats: UsageStats, apps: [SessionContext.App]?,
-        calendar: Calendar, totalBytes: Int, preview: Bool, showsPreferences: Bool, filteredApp: Set<String> = []
-    ) -> [String] {
-        if showsPreferences { return PreferencesPane.labels(update: update, settings: settings, bindsShortcuts: false) }
-        var lines = ["header: OneHertz \(state.status); button: Preferences (help: \(preferencesHelp))"]
-        lines += PreviewCard.labels(state: state, hasImage: preview)
-        lines.append("button: \(state.recordTitle) (⌘R)\(state.canToggle ? "" : " (dimmed)"); help: \(state.recordHelp)")
-        lines += PauseButton.labels(state: state)
-        if state.choosesDisplay {
-            lines.append("display picker (help: \(CaptureState.displayHelp)):")
-            lines += state.displays.map { "  \($0.id == state.display?.id ? "✓" : " ") \($0.name)" }
-        } else if let display = state.display {
-            lines.append("display: \(display.name)")
+    static func count(_ scope: LibraryScope, clips: Int, videos: Int, favorites: Int = 0) -> Int {
+        switch scope {
+        case .all: clips
+        case .favorites: favorites
+        case .madeVideos: videos
+        case .project: 0
         }
-        lines += OverviewDetails.sidebarLabels(stats: stats, apps: apps, calendar: calendar, filters: true, filteredApp: filteredApp)
-        if let update, update.status.isWorthShowing { lines += update.labels }
-        lines.append("footer: \(WorkspaceText.footer(bytes: totalBytes)); button: Quit (help: \(quitHelp))")
-        return lines
     }
-}
 
-/// The sidebar's drawing, with the preview card handed in: plain for `WorkspaceSidebar`, a
-/// live leaf for `LiveWorkspaceSidebar`.
-private struct SidebarFrame<Preview: View>: View {
-    let state: CaptureState
-    let update: UpdateState?
-    let settings: MenuSettings
-    let stats: UsageStats
-    let apps: [SessionContext.App]?
-    let calendar: Calendar
-    let totalBytes: Int
-    let showsPreferences: Bool
-    let actions: MenuActions
-    let setShowsPreferences: (Bool) -> Void
-    /// The app the clips are filtered by, and how an app's row sets the filter.
-    var filteredApp: Set<String> = []
-    var setFilter: ((String) -> Void)? = nil
-    @ViewBuilder let preview: Preview
+    /// The scope's row, however it is drawn: the fixed rows and one per project.
+    private func isOn(_ project: ProjectList.Project) -> Bool { scope == .project(project.id) }
 
     var body: some View {
         Group {
@@ -121,32 +58,39 @@ private struct SidebarFrame<Preview: View>: View {
                     .padding(14)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        header
-                        preview
-                        HStack(spacing: 8) {
-                            Button(state.recordTitle) { actions.toggleRecording() }
-                                .buttonStyle(RecordButtonStyle(isRecording: state.isRecording))
-                                .disabled(!state.canToggle)
-                                .help(state.recordHelp)
-                            if state.offersPause { PauseButton(state: state, height: 36, action: actions.togglePause) }
-                        }
-                        DisplayButton(state: state, choose: actions.chooseDisplay)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.top, 12)
                     ScrollView {
-                        OverviewDetails(
-                            stats: stats, apps: apps, calendar: calendar, style: .sidebar, filteredApp: filteredApp,
-                            setFilter: setFilter
-                        )
-                        .equatable()
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 14)
-                            .onAppear { actions.wantOverview() }
+                    VStack(alignment: .leading, spacing: 2) {
+                        sectionHeading(Self.heading, collapsed: settings.collapsesLibrary) {
+                            actions.setCollapsesLibrary(!settings.collapsesLibrary)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 2)
+                        // Each section's rows are one group, so they come and go as one piece
+                        // (`DrawerReveal`): uncovered as far as what is below has moved.
+                        if !settings.collapsesLibrary {
+                            VStack(alignment: .leading, spacing: 2) {
+                                ForEach(LibraryScope.fixed, id: \.self) { row($0) }
+                            }
+                            .transition(DrawerReveal.transition)
+                        }
+                        projectsHeading
+                        if !settings.collapsesProjects {
+                            VStack(alignment: .leading, spacing: 2) {
+                                ForEach(projects) { projectRow($0) }
+                            }
+                            .transition(DrawerReveal.transition)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.top, 10)
+                    .padding(.bottom, 8)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: settings.collapsesLibrary)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: settings.collapsesProjects)
                     }
                     .scrollIndicators(.automatic)
-                    VStack(alignment: .leading, spacing: 8) {
+                    Spacer(minLength: 0)
+                    VStack(alignment: .leading, spacing: 10) {
+                        footprintBlock
                         if let update, update.status.isWorthShowing {
                             UpdateStatusView(update: update, actions: actions.update)
                                 .font(.callout)
@@ -156,68 +100,192 @@ private struct SidebarFrame<Preview: View>: View {
                         footer
                     }
                     .padding(.horizontal, 14)
-                    .padding(.bottom, 10)
-                    .padding(.top, 10)
+                    .padding(.vertical, 10)
                     .overlay(alignment: .top) { Rectangle().fill(Palette.line).frame(height: 1) }
                 }
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(Palette.sidebar)
+        .chrome(in: RoundedRectangle(cornerRadius: ChromeMetrics.panelRadius, style: .continuous))
+        .padding(ChromeMetrics.panelInset)
     }
 
-    private var header: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(dotColor)
-                .frame(width: 10, height: 10)
-                .overlay(Circle().stroke(dotColor.opacity(0.18), lineWidth: 2).padding(-2))
-                .accessibilityHidden(true)
-            Text("OneHertz")
-                .font(.paneFont(13, .semibold))
-                .lineLimit(1)
-                .fixedSize()
-            Text(state.status)
-                .font(.paneFont(12.5))
+    /// A section's heading: a button over the whole line that puts the rows under it away
+    /// or brings them back, with a chevron before the word.
+    private func sectionHeading(_ title: String, collapsed: Bool, toggle: @escaping () -> Void) -> some View {
+        Button(action: toggle) {
+            HStack(spacing: 3) {
+                DisclosureChevron(isOpen: !collapsed, size: 8.5).opacity(0.75)
+                Text(title)
+                    .textCase(.uppercase)
+                    .font(.paneFont(11, .semibold))
+                    .tracking(0.55)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(.secondary)
+            .frame(height: 24)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(Self.sectionHelp(title, collapsed: collapsed))
+        .accessibilityLabel(title)
+        .accessibilityValue(collapsed ? Self.closedValue : Self.openValue)
+    }
+
+    private var projectsHeading: some View {
+        HStack(spacing: 0) {
+            sectionHeading(ProjectText.heading, collapsed: settings.collapsesProjects) {
+                actions.setCollapsesProjects(!settings.collapsesProjects)
+            }
+            Button(action: newProject) {
+                Image(systemName: "plus").font(.paneFont(11, .semibold)).frame(width: 20, height: 20).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help(ProjectText.newTitle)
+            .accessibilityLabel(ProjectText.newTitle)
+        }
+        .padding(.horizontal, 8)
+        .padding(.top, 10)
+        .padding(.bottom, 2)
+    }
+
+    private func projectRow(_ project: ProjectList.Project) -> some View {
+        let on = isOn(project)
+        return Button { choose(.project(project.id)) } label: {
+            HStack(spacing: 8) {
+                ProjectDot(colour: project.colour).frame(width: 18)
+                Text(project.name)
+                    .font(.paneFont(12.5, on ? .semibold : .regular))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                Text("\(projectCounts[project.id] ?? 0)")
+                    .font(.paneFont(11.5).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 30)
+            .background(ControlMetrics.shape.fill(on ? Palette.well : Color.clear))
+            .contentShape(ControlMetrics.shape)
+        }
+        .buttonStyle(.plain)
+        .help(LibraryScope.project(project.id).help(in: projects))
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .contextMenu {
+            Button(ProjectText.renameTitle) { renameProject(project) }
+            Menu(ProjectText.colourTitle) {
+                ForEach(ProjectList.Colour.allCases, id: \.self) { colour in
+                    Toggle(ProjectText.colourName(colour), isOn: Binding(
+                        get: { project.colour == colour }, set: { _ in actions.recolourProject(project.id, colour) }))
+                }
+            }
+            Divider()
+            Button(ProjectText.removeTitle) { removeProject(project) }
+        }
+    }
+
+    private func row(_ item: LibraryScope) -> some View {
+        let isOn = item == scope
+        return Button { choose(item) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: item.symbol)
+                    .font(.paneFont(13))
+                    .foregroundStyle(isOn ? Color.accentColor : Color.secondary)
+                    .frame(width: 18)
+                Text(item.title)
+                    .font(.paneFont(12.5, isOn ? .semibold : .regular))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text("\(Self.count(item, clips: clipCount, videos: videoCount, favorites: favoriteCount))")
+                    .font(.paneFont(11.5).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 30)
+            .background(ControlMetrics.shape.fill(isOn ? Palette.well : Color.clear))
+            .contentShape(ControlMetrics.shape)
+        }
+        .buttonStyle(.plain)
+        .help(item.help(in: projects))
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
+    private var footprintBlock: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(LibraryFootprint.title)
+                .font(.paneFont(11, .medium))
+                .foregroundStyle(.secondary)
+            Text(WorkspaceText.footer(bytes: footprint.total))
+                .font(.paneFont(15, .semibold).monospacedDigit())
+            Text(footprint.breakdown)
+                .font(.paneFont(11).monospacedDigit())
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            Spacer(minLength: 0)
-            Button { setShowsPreferences(true) } label: {
-                Image(systemName: "gearshape")
-                    .font(.paneFont(14))
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-            .foregroundStyle(.secondary)
-            .help(WorkspaceSidebar.preferencesHelp)
-            .accessibilityLabel("Preferences")
+                .minimumScaleFactor(0.85)
         }
-        .frame(height: 24)
+        .help(LibraryFootprint.help)
+        .accessibilityElement(children: .combine)
     }
 
     private var footer: some View {
         HStack {
-            Text(WorkspaceText.footer(bytes: totalBytes))
-                .font(.paneFont(11).monospaced())
-                .foregroundStyle(.secondary)
-                .help("The masters' total size")
+            Button { setShowsPreferences(true) } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "gearshape").font(.paneFont(12.5))
+                    Text(Self.preferencesTitle).font(.paneFont(11.5, .medium))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help(Self.preferencesHelp)
             Spacer()
             Button("Quit") { actions.quit() }
                 .buttonStyle(.plain)
                 .font(.paneFont(11.5, .medium))
                 .foregroundStyle(.secondary)
-                .help(WorkspaceSidebar.quitHelp)
+                .help(Self.quitHelp)
         }
     }
 
-    private var dotColor: Color {
-        switch state.phase {
-        case .ready: .green
-        case .starting, .saving, .paused: .orange
-        case .recording: .red
+    /// What a person reads in the panel, in order.
+    static func labels(
+        scope: LibraryScope, clipCount: Int, favoriteCount: Int = 0, videoCount: Int, footprint: LibraryFootprint, update: UpdateState?,
+        settings: MenuSettings, showsPreferences: Bool,
+        projects: [ProjectList.Project] = [], projectCounts: [String: Int] = [:]
+    ) -> [String] {
+        if showsPreferences { return PreferencesPane.labels(update: update, settings: settings, bindsShortcuts: false) }
+        // A heading is a button; one whose rows are put away says so and lists none.
+        var lines = ["heading: \(heading)\(settings.collapsesLibrary ? " (\(closedValue); help: \(sectionHelp(heading, collapsed: true)))" : "")"]
+        if !settings.collapsesLibrary {
+            lines += LibraryScope.fixed.map {
+                "  \($0 == scope ? "[\($0.title)]" : $0.title) \(count($0, clips: clipCount, videos: videoCount, favorites: favoriteCount)) (help: \($0.help(in: projects)))"
+            }
         }
+        lines.append("heading: \(ProjectText.heading)\(settings.collapsesProjects ? " (\(closedValue); help: \(sectionHelp(ProjectText.heading, collapsed: true)))" : "") (button: +, help: \(ProjectText.newTitle))")
+        for project in settings.collapsesProjects ? [] : projects {
+            let name = scope == .project(project.id) ? "[\(project.name)]" : project.name
+            lines.append("  \(name) \(projectCounts[project.id] ?? 0) (dot: \(ProjectText.colourName(project.colour)); right-click: \(ProjectText.renameTitle), \(ProjectText.colourTitle) (\(ProjectList.Colour.allCases.map { "\(ProjectText.colourName($0))\($0 == project.colour ? " [on]" : "")" }.joined(separator: ", "))), \(ProjectText.removeTitle) (asks first: \(ProjectText.removeMessage)))")
+        }
+        lines.append("footprint: \(LibraryFootprint.title) \(WorkspaceText.footer(bytes: footprint.total)) · \(footprint.breakdown) (help: \(LibraryFootprint.help))")
+        if let update, update.status.isWorthShowing { lines += update.labels }
+        lines.append("footer: button: \(preferencesTitle) (help: \(preferencesHelp)); button: Quit (help: \(quitHelp))")
+        return lines
     }
 }
 
+/// How a section's rows come and go: they stay where they are and are uncovered from the
+/// top down, in step with whatever is below them moving away, and covered again from the
+/// bottom up. A plain fade showed the rows through the heading that slid over them.
+struct DrawerReveal: ViewModifier {
+    let shown: Bool
+
+    static let transition = AnyTransition.modifier(active: DrawerReveal(shown: false), identity: DrawerReveal(shown: true))
+
+    func body(content: Content) -> some View {
+        content.mask(alignment: .top) {
+            Rectangle().scaleEffect(x: 1, y: shown ? 1 : 0, anchor: .top)
+        }
+    }
+}

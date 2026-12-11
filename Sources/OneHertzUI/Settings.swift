@@ -92,7 +92,7 @@ package enum AppearanceChoice: String, CaseIterable, Sendable {
 /// Clips as cards with pictures, or as a compact list.
 /// The order of the clip list. A recording in progress always comes first.
 package enum ClipSort: String, CaseIterable, Sendable {
-    case newest, oldest, longest, largest
+    case newest, oldest, longest, largest, shortest, smallest
 
     package var title: String {
         switch self {
@@ -100,6 +100,8 @@ package enum ClipSort: String, CaseIterable, Sendable {
         case .oldest: "Oldest First"
         case .longest: "Longest First"
         case .largest: "Largest First"
+        case .shortest: "Shortest First"
+        case .smallest: "Smallest First"
         }
     }
 
@@ -110,6 +112,8 @@ package enum ClipSort: String, CaseIterable, Sendable {
         case .oldest: "Oldest"
         case .longest: "Longest"
         case .largest: "Largest"
+        case .shortest: "Shortest"
+        case .smallest: "Smallest"
         }
     }
 
@@ -129,6 +133,11 @@ package enum ClipSort: String, CaseIterable, Sendable {
                 return x == y ? newer(a, b) : x > y
             case .largest:
                 return a.bytes == b.bytes ? newer(a, b) : a.bytes > b.bytes
+            case .shortest:
+                let (x, y) = (a.summary?.seconds ?? -1, b.summary?.seconds ?? -1)
+                return x == y ? newer(a, b) : x < y
+            case .smallest:
+                return a.bytes == b.bytes ? newer(a, b) : a.bytes < b.bytes
             }
         }
     }
@@ -163,12 +172,29 @@ package struct MenuSettings: Equatable, Sendable {
     package var showsOverview: Bool
     /// Where the app shows: the Dock, the menu bar, or both.
     package var presence: Presence
+    /// The window's View menu: a day's brief clips fold into one line, every day but the
+    /// first folds into a row, and an open day shows its timeline. The menu-bar panel keeps
+    /// its own ways.
+    package var foldsShortClips: Bool
+    package var collapsesEarlierDays: Bool
+    package var showsDayTimeline: Bool
+    /// The window's library panel: the rows under "Library" and under "Projects" are put
+    /// away, only the heading left.
+    package var collapsesLibrary: Bool
+    package var collapsesProjects: Bool
 
     package init(
         playSpeed: ShareExporter.Speed = .x60, loginItem: LoginItem = .off, checksAutomatically: Bool? = nil,
         appearance: AppearanceChoice = .system, logsWindowTitles: Bool = true, layout: ClipLayout = .grid,
-        sort: ClipSort = .newest, showsOverview: Bool = false, presence: Presence = Presence()
+        sort: ClipSort = .newest, showsOverview: Bool = false, presence: Presence = Presence(),
+        foldsShortClips: Bool = true, collapsesEarlierDays: Bool = false, showsDayTimeline: Bool = true,
+        collapsesLibrary: Bool = false, collapsesProjects: Bool = false
     ) {
+        self.collapsesLibrary = collapsesLibrary
+        self.collapsesProjects = collapsesProjects
+        self.foldsShortClips = foldsShortClips
+        self.collapsesEarlierDays = collapsesEarlierDays
+        self.showsDayTimeline = showsDayTimeline
         self.presence = presence
         self.sort = sort
         self.showsOverview = showsOverview
@@ -252,13 +278,11 @@ struct PreferencesPane: View {
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text(MenuSettings.appearanceTitle).font(.subheadline).foregroundStyle(.secondary)
-                Picker(MenuSettings.appearanceTitle, selection: Binding(
-                    get: { settings.appearance }, set: { actions.setAppearance($0) })
-                ) {
-                    ForEach(AppearanceChoice.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                SegmentedControl(
+                    title: MenuSettings.appearanceTitle,
+                    items: AppearanceChoice.allCases.map { .init(value: $0, title: $0.title) },
+                    selection: settings.appearance, fills: true
+                ) { actions.setAppearance($0) }
             }
             VStack(alignment: .leading, spacing: 8) {
                 if settings.loginItem != .unavailable {

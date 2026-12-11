@@ -30,6 +30,13 @@ package struct ClipSection: Identifiable {
     package func foldLabel(unfolded: Bool) -> String {
         "\(unfolded ? "Hide" : "Show") \(foldTitle)" + (foldDuration.map { " · \($0)" } ?? "")
     }
+    /// The window's quiet line after a day's cards: "4 clips under a minute · 1 min · Show",
+    /// "… · Hide" once they are out among the others.
+    package func shortLine(unfolded: Bool) -> String {
+        foldTitle + (foldDuration.map { " · \($0)" } ?? "") + " · " + (unfolded ? "Hide" : "Show")
+    }
+    /// What VoiceOver reads for that line: the same as the fold row says.
+    package func shortLineAccessibility(unfolded: Bool) -> String { foldLabel(unfolded: unfolded) }
     package static let showHelp = "Show these short clips"
     package static let hideHelp = "Fold the short clips away again"
 
@@ -40,8 +47,8 @@ package struct ClipSection: Identifiable {
 
     /// `clips`, already in `sort` order, under day headings when the order is by date.
     /// A recording in progress comes first whatever the order, so with the oldest first it
-    /// gets a heading of its own.
-    package static func sections(_ clips: [Clip], sort: ClipSort, now: Date, calendar: Calendar) -> [ClipSection] {
+    /// gets a heading of its own. With `foldsShort` off no clip is folded.
+    package static func sections(_ clips: [Clip], sort: ClipSort, now: Date, calendar: Calendar, foldsShort: Bool = true) -> [ClipSection] {
         guard sort == .newest || sort == .oldest else {
             return clips.isEmpty ? [] : [ClipSection(id: 0, day: nil, title: nil, total: nil, clips: clips, folded: [])]
         }
@@ -59,7 +66,7 @@ package struct ClipSection: Identifiable {
             return ClipSection(
                 id: index, day: run.day,
                 title: run.day.map { Format.dayTitle($0, now: now, calendar: calendar) } ?? "No date",
-                total: total(run.clips), clips: run.clips, folded: brief.count >= 2 ? Set(brief) : [])
+                total: total(run.clips), clips: run.clips, folded: foldsShort && brief.count >= 2 ? Set(brief) : [])
         }
     }
 

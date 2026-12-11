@@ -6,7 +6,7 @@ import Testing
 @testable import OneHertzUI
 
 /// A recording's clock, frame count, size and preview change every second. In the workspace
-/// only `LiveWorkspaceSidebar` and the recording's own picture may read them: when the panel
+/// only the header's clock, the popover's preview and the recording's own picture may read them: when the panel
 /// itself did, every second redid the sorted clips, the day sections and the overview.
 @MainActor
 @Suite struct WorkspaceLiveTests {
@@ -95,17 +95,13 @@ import Testing
         #expect(closed.selectedClip?.livePicture == nil)
     }
 
-    @Test func theSidebarReadsTheLiveValues() {
+    @Test func theHeadersClockReadsTheLiveValues() {
         let reads = Reads()
-        let sidebar = LiveWorkspaceSidebar(
-            state: CaptureState(phase: .recording), preview: nil,
-            live: {
-                reads.live += 1
-                return LiveCapture(elapsed: 65, frames: 65, bytes: 1_000_000)
-            },
-            update: nil, settings: MenuSettings(), stats: UsageStats(recordings: [], now: Date(), calendar: .current), apps: nil,
-            calendar: .current, totalBytes: 0, showsPreferences: false, actions: MenuActions(), setShowsPreferences: { _ in })
-        _ = sidebar.body
+        let clock = LiveClock(state: CaptureState(phase: .recording)) {
+            reads.live += 1
+            return LiveCapture(elapsed: 65, frames: 65, bytes: 1_000_000)
+        }
+        _ = clock.body
         #expect(reads.live == 1)
     }
 
@@ -126,14 +122,19 @@ import Testing
         let recordings = [recording("a", live: false)]
         let open = panel(reads, recordings: recordings, initial: .init(selected: recordings[0].id)).labels
         #expect(open.contains("== toolbar") && open.contains("== sidebar") && open.contains("== clips") && open.contains("== inspector"))
+        #expect(open.contains { $0.hasPrefix("== capture") })
         #expect(open.contains { $0.contains("Source Frames") })
         let stripped = panel(reads, recordings: recordings, layout: WorkspaceLayout(showsSidebar: false, showsInspector: false), initial: .init(selected: recordings[0].id)).labels
-        #expect(stripped.contains("== strip") && stripped.contains("== selection bar"))
+        #expect(stripped.contains { $0.hasPrefix("== capture") } && stripped.contains("== selection bar"))
         #expect(!stripped.contains("== sidebar") && !stripped.contains("== inspector"))
         // Nothing selected: no bar, and the inspector says so.
         let none = panel(reads, recordings: recordings, layout: WorkspaceLayout(showsInspector: false)).labels
         #expect(!none.contains("== selection bar"))
         let empty = panel(reads, recordings: recordings).labels
         #expect(empty.contains { $0.contains(ClipInspector.emptyTitle) })
+        // The library panel's other choice lists the made videos in place of the clips.
+        let videos = panel(reads, recordings: recordings, initial: .init(scope: .madeVideos)).labels
+        #expect(videos.contains("== made videos") && !videos.contains("== clips"))
+        #expect(videos.contains { $0.hasPrefix("  [Made Videos] 0") })
     }
 }

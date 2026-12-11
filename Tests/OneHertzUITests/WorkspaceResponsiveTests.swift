@@ -49,9 +49,43 @@ import Testing
 
     private func stripWidth(_ arrangement: WorkspaceStrip.Arrangement, phase: CaptureState.Phase = .saving) -> CGFloat {
         let strip = WorkspaceStrip(
-            state: CaptureState(phase: phase), stats: UsageStats(recordings: []), apps: nil, calendar: .current,
-            settings: MenuSettings(), actions: MenuActions())
+            state: CaptureState(phase: phase, elapsed: 36_000), stats: UsageStats(recordings: []), apps: nil, calendar: .current,
+            settings: MenuSettings(), actions: MenuActions(), showsDetails: .constant(false))
         return width(strip.row(arrangement).padding(.horizontal, 14))
+    }
+
+    private struct OneRowHost: View {
+        @FocusState var focused: Bool
+        let state: CaptureState
+        var body: some View {
+            var stats = UsageStats(recordings: [])
+            stats.todaySeconds = 11 * 3600 + 59 * 60
+            return WorkspaceToolbar(
+                query: .constant(""), searchFocus: $focused, keys: WorkspaceKeys(), layout: WorkspaceLayout(),
+                settings: MenuSettings(sort: .longest), summary: nil, actions: MenuActions(),
+                capture: WorkspaceStrip(
+                    state: state, stats: stats, apps: nil, calendar: .current, settings: MenuSettings(), actions: MenuActions(),
+                    showsDetails: .constant(false), isInline: true))
+                .row(WorkspaceToolbar.Arrangement())
+                .environment(\.trafficLightInset, WorkspaceMetrics.trafficLightsWidth)
+                .padding(.horizontal, 12)
+        }
+    }
+
+    /// The header's one row is chosen by a fixed width, so it has to hold the widest state:
+    /// every word shown, a recording hours long, paused or saving, a long display name at
+    /// the width the name is cut to.
+    @Test func theCaptureControlsFitTheToolbarFromTheOneRowWidth() {
+        let display = DisplayChoice(id: 1, name: "A Made-up Display With A Very Long Name")
+        var widest: CGFloat = 0
+        for phase in [CaptureState.Phase.ready, .starting, .recording, .paused, .saving] {
+            let state = CaptureState(phase: phase, elapsed: 36_000 + 59 * 60 + 59, display: display)
+            let needed = width(OneRowHost(state: state))
+            widest = max(widest, needed)
+            #expect(needed <= WorkspaceMetrics.oneRowHeaderWidth, "\(phase) needs \(needed)")
+        }
+        // Not far over either: the two-row header costs a row of the window's height.
+        #expect(widest >= WorkspaceMetrics.oneRowHeaderWidth - 120, "widest \(widest)")
     }
 
     @Test func eachStepDropsSomethingAndNothingComesBack() {
@@ -65,7 +99,9 @@ import Testing
         let toolbar = WorkspaceToolbar.Arrangement.ordered
         #expect(toolbar.first == WorkspaceToolbar.Arrangement() && toolbar.count == 3)
         #expect(toolbar.last?.showsTitle == false && toolbar[1].showsTitle && !toolbar[1].showsLabels)
-        #expect(WorkspaceStrip.Arrangement.ordered.map(\.detailsAreLabelled) == [true, false])
+        let strip = WorkspaceStrip.Arrangement.ordered
+        #expect(strip.map(\.detailsAreLabelled) == [true, false, false, false])
+        #expect(strip.map(\.showsToday) == [true, true, false, false] && strip.map(\.showsName) == [true, true, true, false])
     }
 
     @Test func eachStepIsNarrowerThanTheLast() {
@@ -75,7 +111,7 @@ import Testing
         let toolbar = WorkspaceToolbar.Arrangement.ordered.map { width(ToolbarHost(arrangement: $0)) }
         #expect(zip(toolbar, toolbar.dropFirst()).allSatisfy { $0 > $1 }, "\(toolbar)")
         let strip = WorkspaceStrip.Arrangement.ordered.map { stripWidth($0) }
-        #expect(strip[0] > strip[1], "\(strip)")
+        #expect(zip(strip, strip.dropFirst()).allSatisfy { $0 > $1 }, "\(strip)")
     }
 
     @Test func theNarrowestStepsFitTheCentreColumnsSmallestWidth() {
@@ -83,7 +119,9 @@ import Testing
         let c = clip()
         let bar = barWidth(.narrowest, c)
         let toolbar = width(ToolbarHost(arrangement: .narrowest))
-        let strip = stripWidth(.narrowest)
+        // The capture row is in every window now, so every state has to fit, the widest
+        // being a recording (Stop Capture, Pause, the state and an hours-long clock).
+        let strip = [CaptureState.Phase.ready, .starting, .recording, .paused, .saving].map { stripWidth(.narrowest, phase: $0) }.max() ?? 0
         // The bar's count includes a title column at its smallest, 96 pt.
         #expect(bar + 16 <= room, "bar \(bar) of \(room)")
         #expect(toolbar + 16 <= room, "toolbar \(toolbar) of \(room)")

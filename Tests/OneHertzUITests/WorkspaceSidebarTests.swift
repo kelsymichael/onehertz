@@ -50,27 +50,68 @@ import Testing
         #expect(WorkspaceStrip.todayText(UsageStats(recordings: [], now: noon, calendar: calendar)) == "0m today")
     }
 
-    @Test func theSidebarNamesEverythingItDrawsAndNoWindowTitle() {
+    private func session(_ name: String, bytes: Int) -> SessionCopy {
+        SessionCopy(
+            url: URL(fileURLWithPath: "/made-up/Sessions/\(name).mp4"), bytes: bytes, record: nil,
+            nameFacts: .init(first: "a", clips: 2, height: 1080, speed: 60), made: nil)
+    }
+
+    @Test func theLibraryPanelNamesItsRowsTheFootprintAndNothingAboutTheCapture() {
+        let footprint = LibraryFootprint(recordings: [recording("a", hoursAgo: 1, seconds: 60)], sessions: [session("one", bytes: 120_000_000)])
+        #expect(footprint.masters == 9 && footprint.madeVideos == 120_000_000 && footprint.total == 120_000_009)
         let lines = WorkspaceSidebar.labels(
-            state: CaptureState(phase: .ready, displays: [display], display: display), update: nil,
-            settings: MenuSettings(), stats: stats, apps: [SessionContext.App(name: "Notes", seconds: 1500)],
-            calendar: calendar, totalBytes: 3_040_000_000, preview: false, showsPreferences: false)
-        #expect(lines.contains { $0.hasPrefix("header: OneHertz Ready") })
-        #expect(lines.contains { $0.hasPrefix("button: Record (⌘R)") })
-        #expect(lines.contains("display: Made-up Display"))
-        #expect(lines.contains("overview: 3 days logged"))
-        #expect(lines.contains("  Today 47 min; Last 7 days 1 h 47 min; Streak 2 days") || lines.contains { $0.hasPrefix("  Today 47 min; Last 7 days") })
-        #expect(lines.contains { $0.contains("Apps in front: Notes 25 min") })
-        #expect(lines.contains { $0.hasPrefix("footer: ") && $0.contains("Quit") })
-        #expect(!lines.contains { $0.contains("⌘Q)") && $0.contains("button: Quit (⌘Q)") })
+            scope: .madeVideos, clipCount: 12, videoCount: 1, footprint: footprint, update: nil, settings: MenuSettings(),
+            showsPreferences: false)
+        #expect(lines.first == "heading: Library")
+        #expect(lines.contains { $0.hasPrefix("  All Clips 12 ") })
+        #expect(lines.contains { $0.hasPrefix("  [Made Videos] 1 ") })
+        #expect(lines.contains { $0.hasPrefix("footprint: Library Footprint ") && $0.contains("made videos") && $0.contains("not counted") })
+        #expect(lines.contains { $0.hasPrefix("footer: ") && $0.contains("Preferences") && $0.contains("Quit") })
+        #expect(!lines.contains { $0.contains("Record") || $0.contains("display") || $0.contains("preview") })
+        // No video made: the footprint is the masters alone and says so.
+        #expect(LibraryFootprint(masters: 5, madeVideos: 0).breakdown == "Masters only")
+        #expect(WorkspaceSidebar.count(.all, clips: 12, videos: 1) == 12 && WorkspaceSidebar.count(.madeVideos, clips: 12, videos: 1) == 1)
+    }
+
+    /// A section put away keeps its heading (and Projects its +) and lists no row.
+    @Test func aSectionPutAwayKeepsItsHeadingAndListsNoRow() {
+        let project = ProjectList.Project(id: "p", name: "Made-up project", colour: .green)
+        func lines(_ settings: MenuSettings) -> [String] {
+            WorkspaceSidebar.labels(
+                scope: .favorites, clipCount: 12, videoCount: 1, footprint: LibraryFootprint(), update: nil, settings: settings,
+                showsPreferences: false, projects: [project], projectCounts: ["p": 2])
+        }
+        let open = lines(MenuSettings())
+        #expect(open.contains { $0.hasPrefix("  All Clips 12 ") && $0.contains("(⌘1)") })
+        #expect(open.contains { $0.hasPrefix("  Made-up project 2 ") })
+        let noLibrary = lines(MenuSettings(collapsesLibrary: true))
+        #expect(noLibrary.first == "heading: Library (closed; help: Show Library)")
+        #expect(!noLibrary.contains { $0.contains("All Clips") || $0.contains("Favorites") || $0.contains("Made Videos") })
+        #expect(noLibrary.contains { $0.hasPrefix("  Made-up project 2 ") })
+        let noProjects = lines(MenuSettings(collapsesProjects: true))
+        #expect(noProjects.contains("heading: Projects (closed; help: Show Projects) (button: +, help: New Project…)"))
+        #expect(!noProjects.contains { $0.contains("Made-up project") })
+        #expect(noProjects.contains { $0.hasPrefix("  [Favorites] ") })
+        #expect(WorkspaceSidebar.sectionHelp("Library", collapsed: false) == "Hide Library")
     }
 
     @Test func theSidebarShowsPreferencesInsteadWhenAsked() {
         let lines = WorkspaceSidebar.labels(
-            state: CaptureState(phase: .ready), update: nil, settings: MenuSettings(), stats: stats, apps: nil,
-            calendar: calendar, totalBytes: 0, preview: false, showsPreferences: true)
+            scope: .all, clipCount: 0, videoCount: 0, footprint: LibraryFootprint(), update: nil, settings: MenuSettings(),
+            showsPreferences: true)
         #expect(lines.first == "title: Preferences; button: Done")
-        #expect(!lines.contains { $0.hasPrefix("overview") })
+        #expect(!lines.contains { $0.hasPrefix("heading") })
+    }
+
+    @Test func theMadeVideosListNamesEachVideoOrSaysThereAreNone() {
+        let none = MadeVideosPane.labels(sessions: [], selected: nil, notice: nil)
+        #expect(none == ["header: Made Videos", "empty: \(MadeVideosPane.emptyTitle) / \(MadeVideosPane.emptyText)"])
+        let made = [session("one", bytes: 120_000_000), session("two", bytes: 80_000_000)]
+        let lines = MadeVideosPane.labels(sessions: made, selected: made[1].id, notice: nil)
+        #expect(lines.first == "header: Made Videos · 2 videos · \(Format.size(200_000_000))")
+        #expect(lines.filter { $0.hasPrefix("session: ") }.count == 2)
+        #expect(lines.filter { $0.hasSuffix("(selected)") }.count == 1)
+        #expect(MadeVideosPane.summary([made[0]])?.hasPrefix("1 video · ") == true)
     }
 
     @Test func whileAppsAreBeingReadTheSidebarSaysSo() {
@@ -79,31 +120,39 @@ import Testing
         #expect(OverviewDetails.sidebarLabels(stats: stats, apps: [], calendar: calendar).last == "  Apps in front: \(OverviewStrip.noApps)")
     }
 
-    @Test func theStripNamesTheStateButHasNoClock() {
+    @Test func theCaptureControlsNameTheStateAndTheClock() {
         let ready = WorkspaceStrip.labels(state: CaptureState(phase: .ready, display: display), stats: stats, settings: MenuSettings())
         #expect(ready.first?.hasPrefix("button: Record (⌘R)") == true)
         #expect(ready.contains("display: Made-up Display"))
         #expect(ready.contains("today: 47m today"))
-        #expect(!ready.contains { $0.hasPrefix("state:") })
+        #expect(!ready.contains { $0.hasPrefix("state:") || $0.hasPrefix("clock:") || $0.contains("preview") })
         #expect(ready.last?.contains("Stats & Display") == true)
         let recording = WorkspaceStrip.labels(
             state: CaptureState(phase: .recording, elapsed: 65, display: display), stats: stats, settings: MenuSettings())
         #expect(recording.first?.hasPrefix("button: Stop Capture (⌘R)") == true)
-        #expect(recording.contains("state: Recording"))
+        #expect(recording.contains("state: Recording") && recording.contains("clock: 1:05"))
+        // The live preview's home is the popover, while there is a recording.
+        #expect(recording.contains { $0.contains("opens a popover: preview, display picker") })
+        #expect(recording.contains { $0.hasPrefix("  popover preview: 1:05") })
     }
 
-    @Test func theSidebarReadsTheLiveValuesOnceAndItsOverviewIsEquatable() {
+    @Test func theClockAndThePopoversPreviewReadTheLiveValuesAndTheStripDoesNot() {
         var reads = 0
         let live: @MainActor () -> LiveCapture = {
             reads += 1
             return LiveCapture(elapsed: 5, frames: 5, bytes: 1)
         }
-        let sidebar = LiveWorkspaceSidebar(
-            state: CaptureState(phase: .recording), preview: nil, live: live, update: nil, settings: MenuSettings(),
-            stats: stats, apps: nil, calendar: calendar, totalBytes: 0, showsPreferences: false,
-            actions: MenuActions(), setShowsPreferences: { _ in })
-        _ = sidebar.body
+        let state = CaptureState(phase: .recording)
+        let strip = WorkspaceStrip(
+            state: state, stats: stats, apps: nil, calendar: calendar, settings: MenuSettings(), actions: MenuActions(),
+            live: live, showsDetails: .constant(true))
+        _ = strip.body
+        _ = strip.row(.init())
+        #expect(reads == 0)
+        _ = LiveClock(state: state, live: live).body
         #expect(reads == 1)
+        _ = LivePreviewCard(state: state, preview: nil, live: live).body
+        #expect(reads == 2)
         // The same numbers compare equal, so SwiftUI leaves the charts alone on a redraw.
         let first = OverviewDetails(stats: stats, apps: nil, calendar: calendar, style: .sidebar)
         #expect(first == OverviewDetails(stats: stats, apps: nil, calendar: calendar, style: .sidebar))
@@ -141,15 +190,10 @@ import Testing
 
     @Test func thePausedStateIsNamedWhereverTheRecordButtonIs() {
         let paused = CaptureState(phase: .paused, elapsed: 754, frames: 754, display: display)
-        let sidebar = WorkspaceSidebar.labels(
-            state: paused, update: nil, settings: MenuSettings(), stats: stats, apps: nil, calendar: calendar, totalBytes: 0,
-            preview: false, showsPreferences: false)
-        #expect(sidebar.contains { $0.hasPrefix("header: OneHertz Paused") })
-        #expect(sidebar.contains { $0.hasPrefix("preview: Paused 12:34 |") && $0.contains("nothing is captured") })
-        #expect(sidebar.contains { $0.hasPrefix("button: Stop Capture (⌘R)") })
-        #expect(sidebar.contains { $0.hasPrefix("button: Resume;") })
         let strip = WorkspaceStrip.labels(state: paused, stats: stats, settings: MenuSettings())
-        #expect(strip.contains { $0.hasPrefix("button: Resume;") } && strip.contains("state: Paused"))
+        #expect(strip.contains { $0.hasPrefix("button: Stop Capture (⌘R)") })
+        #expect(strip.contains { $0.hasPrefix("button: Resume;") } && strip.contains("state: Paused") && strip.contains("clock: 12:34"))
+        #expect(strip.contains { $0.hasPrefix("  popover preview: Paused 12:34 |") && $0.contains("nothing is captured") })
         let panel = CapturePane.labels(state: paused, update: nil, settings: MenuSettings(), preview: false)
         #expect(panel.contains { $0.hasPrefix("button: Resume;") })
         let recording = WorkspaceStrip.labels(

@@ -39,7 +39,7 @@ import Testing
         let text = labels(clip())
         #expect(text.contains("button: Export 120× MP4") && !text.contains("(disabled)"))
         #expect(text.contains("player: picture; button: Make 120× Copy"))
-        #expect(text.contains("[120× 1 hr → 30 sec]") && text.contains("60× 1 hr → 1 min"))
+        #expect(text.contains("speed: 60× [120×] 240× 480× / 1 hr → 30 sec"))
         #expect(text.contains("Today at") && text.contains("Desk Monitor"))
         #expect(text.contains(WorkspaceText.showInFinderToDeleteTitle) && !text.contains("Trash"))
     }

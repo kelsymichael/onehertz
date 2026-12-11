@@ -6,6 +6,47 @@ the source but not yet in a download are listed under Unreleased.
 
 ## Unreleased
 
+## 0.11.0 (alpha), 2026-12-11
+
+- **Glass on the window's frame.** The header, the sidebar, the bar for a selected clip
+  and the One Video button are glass. The sidebar is a panel of its own inside the
+  window, and the selection bar floats over the clips, which scroll on under it.
+- **A day is one surface.** A day's heading, timeline and clips sit on one rounded
+  surface, open or closed, so it is plain which day made which clips.
+- **Preview and order for several clips.** With several clips selected the inspector
+  previews one of them (click a row or a strip segment to pick it), and you can drag the
+  rows into the order the video should play them.
+- **One look for controls.** Buttons, menus and switches share one shape and two sizes, in the
+  window and the menu-bar panel. The speed of a copy is one row of segments in the
+  inspector, with a tick on each speed already made.
+- **Favorites.** Mark a clip as a favorite from the inspector or a right-click. Favorites get a
+  star and their own list in the sidebar.
+- **Projects.** Make projects in the sidebar, each with a name and a colour, and put a
+  clip in one from the inspector or a right-click. A project lists its clips; you can
+  rename, recolour or remove it, and removing it keeps the clips.
+- **Your own titles.** Type a title for a clip at the top of the inspector. Leave it
+  empty to go back to the automatic one. Search finds both.
+- **How long it plays, on the card.** A card's badge now reads "32 min → 32 s": how long
+  was recorded, and how long it plays at the speed you have chosen.
+- **The list is a table.** The list layout is one row per clip with Title, Date, Length,
+  Size and Copies. Click Date, Length or Size to sort by it, and again to turn the order
+  round. No day headings, folded rows or made videos in between: just the clips.
+- **Calmer days in the grid.** Every day starts open. Videos made of a day are a small
+  "5 videos" menu on the day's heading instead of a stack of rows, and clips under a
+  minute wait behind a quiet line after the day's clips instead of a bar above them. A
+  new View menu keeps three choices: Fold Clips Under a Minute, Collapse Earlier Days
+  and Timeline.
+- **A timeline for each day.** Under a day's heading, a track from morning to night shows
+  when each clip was recorded, coloured by the app in front. Click a block to select its
+  clip.
+- **Record is always in the window's header.** Record, Pause, Stop, the recording's clock
+  and today's total sit in the toolbar in a wide window and in a row under it in a narrow
+  one, whatever panels are open. "Stats & Display" opens the live preview, the display
+  picker and the overview.
+- **The left panel is the library.** "All Clips" and "Made Videos" choose what the window
+  lists; Made Videos shows every video made of several clips in one place. The panel's
+  foot gives the library's size on disk, Preferences and Quit.
+
 ## 0.10.0 (alpha), 2026-12-10
 
 - **A made video has an inspector.** Click a "One video" row to see what went into it: how

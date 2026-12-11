@@ -67,6 +67,10 @@ repo:
   reads it.
 - A session's sidecar is a new file beside a session the same run has just made, written
   with `withoutOverwriting`.
+- What a person notes about a recording, and the project list, are numbered files
+  (`notes.json`, `notes-2.json`; `projects.json`, `projects-2.json`): every change is a
+  new file holding the whole state, and the highest number that reads wins. Nothing
+  tidies the earlier ones away.
 - The two writes into existing files are in `script/release.sh`, each into a file that
   same run has just made: `stapler staple` adds Apple's notarization ticket to the disk
   image, and Sparkle's `sign_update` adds its EdDSA signature to `appcast.xml`.
@@ -114,7 +118,7 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   when the display is gone or no longer the movie's size, and the recording stays paused
   for `stop()` to close. A kill during a pause costs the seconds before it that were not
   yet in a fragment. In the app, `RecorderModel.togglePause` (the `PauseButton` beside
-  Stop Capture in the sidebar, the strip and the menu-bar panel; no shortcut) moves between
+  Stop Capture in the window's header and the menu-bar panel; no shortcut) moves between
   `.recording` and `.paused`. Paused, the stop alarm is taken back and the watch is gone,
   as before sleep, so 30 s without a frame stops nothing; Resume starts a new watch at the
   frames saved so far and arms the alarm again. `PauseClock` keeps `elapsed` to recorded
@@ -233,7 +237,34 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   `SeveralClips` is what the inspector (`SeveralClipsInspector`) and the bar
   (`SeveralClipsBar`) show in place of one clip's: "3 clips · 1 h 42 min", the speed, the
   clips in the order the video plays them, and one "Export as One Video" that calls the
-  same `makeSession`; no player. A selected recording that is in progress, or has no
+  same `makeSession`. Under the summary is a preview of one clip: the first in play order
+  until a click on a row or a strip segment picks another (`SeveralClipsInspector.previewed`;
+  the pick is the inspector's own state and falls back to the first when that clip leaves
+  the selection), with "Clip 2 of 3 · headline" under it, the row's picture ringed and the
+  segment at full strength. It is the same `InspectorPlayer`, so it plays that clip's share
+  copy at the speed in use, one movie at a time; with no copy it is a picture and makes
+  none. It does not play on into the next clip. Seen in the running app: the first clip
+  shown, a row click and a segment click changing it, Play, no player left after the
+  change, a drag still reordering. Under the preview is `SequenceStrip`: a segment per usable
+  clip in play order, as wide as its share of the video's playing time
+  (`SeveralClips.sequence`, time away left out; `SeveralClips.widths` keeps a sliver 4 pt
+  wide) in its lead app's `AppTint`, numbered where there is room. The list is
+  `SequenceRow`s: the clip's picture with its number in the segment's colour, the headline,
+  when, and the length. The pointer on a segment marks its row and the reverse, through a
+  `HoverLink` of the inspector's own that only the segments and the rows' marks read. A
+  row asks for its picture when it appears (`actions.appear`) and never takes the ask
+  back: the clip's card may be waiting on the same read. The play order is the order
+  recorded until the person drags a row to another place (`SeveralClipsInspector.Drag`;
+  rows of a fixed pitch, so `target` and `shift` place them without measuring; a grip on
+  each row and "Drag to reorder" by the heading, then "Reset Order"; the pointer over a
+  row is an open hand, closed during a drag (`pointerStyle`; none on a made video's rows);
+  VoiceOver has Move Up and Move Down). A row held at the list's edge does not scroll it. The order is `WorkspaceSelection.order`: session state that a
+  ⌘-click keeps and a plain click, a ⇧-click or a cleared selection lets go of.
+  `SeveralClips(_:order:)` arranges `usable` by it (`isCustomOrder`, "In your order"),
+  and the strip, the bar's button, `SessionMatch.existing` and the sidecar all follow
+  `usable`. `makeSession` makes the video in the order it is given and sorts nothing: a
+  day's button hands it oldest first. A made video's list has no grips and nothing to
+  drag, and its inspector's header carries the row's film mark: the file exists. A selected recording that is in progress, or has no
   length to read, stays selected and is left out ("3 clips · 2 can be exported"), and
   under two usable clips the button is off. It works across days and in a list sorted by
   length or size. A session file gets a sidecar, the same name with `.json` (`SessionRecord`: version, the
@@ -242,17 +273,25 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   written by `RecorderModel.makeSession` and `hz session` after the export. It stays on
   this Mac and no share copy refers to it. `RecordingLibrary.sessions(in:)` lists the
   files in `Sessions/` (one with no sidecar from its name; unfinished or unreadable ones
-  skipped), read by `refresh()` into `RecorderModel.sessions`, never in a view body. With
-  a date sort each session is a `SessionRow` at the head of the day of its first
-  recording, newest first, with Play (the default player, `openSession`) and Show in
-  Finder; none in a flat sort or the menu-bar panel, and with a filter on only if one of
-  its clips is listed under that day. A click on a session row selects it in place of any
+  skipped), read by `refresh()` into `RecorderModel.sessions`, never in a view body. In the
+  grid with a date sort, the videos made of a day are a menu on the day's heading beside
+  the One Video button (`VideosMenu` in `DayHeadingTools`: "5 videos", newest first, each
+  item plays its file with `openSession`, then "Show in Made Videos"; the heading steps
+  the menu and then the button down to icons); none in a flat sort, the list or the
+  menu-bar panel, and with a filter on only if one of its clips is listed under that day.
+  The days hold no `SessionRow`: those are in "Made Videos" (they once stacked between a
+  day's track and its clips). A click on a session row selects it in place of any
   clip (`WorkspacePanel.selectedSession`, the row's id; a clip click or Escape lets go) and
   the inspector becomes `SessionInspector`: "10 clips · 60×", when it was made, a Recorded
   tile (the clips' recorded time) beside a Plays tile ("1 min 4 sec at 60×"), the height
   and size, Play and Show in Finder, and the clips in play order from the sidecar and the
   clips already listed (one not listed by the moment its folder name gives); a file with
-  no sidecar says so. It opens no file, makes no player, and there is no selection bar for
+  no sidecar says so. Its list is the same `SequenceRow`s (a blank picture for a clip not
+  listed), with the `SequenceStrip` above only when every clip is still listed
+  (`SessionInspector.sequence`). A `SessionRow` carries `SessionFilm` before its buttons:
+  the pictures of the video's listed clips in play order, joined as one dark strip, then
+  "+4" for the rest; 6, 4, 2 or 1 pictures as the row has room beside its words (`filmSteps`), none when
+  there is no room or no clip is listed. A file with no sidecar shows the one clip its name gives. It opens no file, makes no player, and there is no selection bar for
   it. `SessionPlacement.rows` runs inside the derive and
   `sessions` is part of the derive key (`aMadeVideoJoinsTheKeyButSelectionStillRunsNoPass`).
   When `SessionMatch.existing` finds a session whose sidecar sources are exactly these
@@ -321,22 +360,48 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   workspace. `WorkspaceView` reads `RecorderModel` and hands plain values to
   `WorkspacePanel` (the same `CaptureState`, `Clip`, `ClipDetails`, `MenuSettings` and
   `UpdateState` as the menu, plus `WorkspaceSelection`, `WorkspaceLayout`, `ClipPlayback`),
-  which lays out the toolbar (`WorkspaceToolbar`: sidebar and inspector toggles, the filter
-  field, sort, Show in Finder), the sidebar (`WorkspaceSidebar`: the capture state, preview
-  card, Record / Stop Capture, the overview and display in a "Stats & Display" popover,
-  and Preferences in place of the sidebar's body), the clips (`WorkspaceClipsPane`) and the
-  inspector (`ClipInspector`, with `InspectorPlayer`). With the inspector hidden a
+  which lays out the header, the library panel, the centre and the inspector
+  (`ClipInspector`, with `InspectorPlayer`). The header is the toolbar (`WorkspaceToolbar`:
+  sidebar and inspector toggles, the filter field, sort, Show in Finder) and the capture
+  controls (`WorkspaceStrip`), which are in every window whatever is hidden: Record / Stop
+  Capture, Pause, the display's name, the state, the recording's clock, today's total and
+  "Stats & Display". From `WorkspaceMetrics.oneRowHeaderWidth` (1160) they sit in the
+  toolbar's row (`isInline`); under it they are a row of their own below it. The width is
+  fixed, not "when it fits", because the row grows when a recording starts and the header
+  must not jump then (`theCaptureControlsFitTheToolbarFromTheOneRowWidth` holds it to the
+  widest state). The strip reads no per-second value: the clock is the leaf `LiveClock`
+  (nothing read while the window is hidden) and the live preview is `LivePreviewCard` at
+  the head of the "Stats & Display" popover, made only while the popover is open, above
+  the display picker and the overview (the one place the window shows the overview and
+  its "Apps in front" filter rows). The button is quiet-filled (an "on" fill while open)
+  and the popover is anchored to it; `showsDetails` lives in the panel, so a header that
+  moves between one row and two keeps it. The left panel is the library
+  (`WorkspaceSidebar`): "All Clips", "Favorites" and "Made Videos" with their counts (`LibraryScope.fixed`),
+  then a "Projects" section, one row per project (`LibraryScope.project(id)`; the scope is
+  kept for the session only), then at the foot `LibraryFootprint` (the masters' and the
+  made videos' sizes, which the listing already has; copies inside a recording's folder
+  are not sized and the help says so), the update status, Preferences (in place of the
+  panel's body) and Quit. The "Library" and "Projects" headings are buttons with a chevron
+  that put the rows under them away or bring them back (`MenuSettings.collapsesLibrary`,
+  `collapsesProjects`; user defaults `workspaceCollapsesLibrary`,
+  `workspaceCollapsesProjects`; both open at first). A section put away keeps its heading
+  (Projects its +) and lists no row, the chosen one included; the + opens Projects before
+  its sheet. A section's rows are one group that comes and goes by `DrawerReveal` (0.16 s,
+  nothing with Reduce Motion): the rows stay where they are and are uncovered from the top
+  as the heading below moves away, covered again as it comes back; a fade showed them
+  through that heading (seen in 60 fps captures of the running app, both ways). The `workspace-sidebar-closed` and `-projects-closed` scenes draw it. It shows nothing about the capture. "Made Videos" puts
+  `MadeVideosPane` in the centre in place of the clips (`WorkspaceClipsPane`): every
+  session file, newest first, as `SessionRow`s, a click selecting one for
+  `SessionInspector`; the notice stays at its head; typing a filter or adding a chip goes
+  back to "All Clips" from there only (in Favorites or a project it searches within). With the inspector hidden a
   `SelectionBar` under the clips takes the selected clip's speed, Export, Inspect and
-  icons; with the sidebar hidden a compact `WorkspaceStrip` under the toolbar keeps Record
-  and the state. Its "Stats & Display" is a quiet-filled button (an "on" fill while open)
-  and the popover is anchored to that button, in the labelled and the icon arrangement;
-  `showsDetails` lives in the strip, outside the `ViewThatFits`, so a resize keeps it. The window opens at 1240 x 820 and its frame is autosaved as
+  icons. The window opens at 1240 x 820 and its frame is autosaved as
   `OneHertzWorkspace`. Its smallest size is 440 x 560 whatever is shown, and the panels
   answer the width. The two kept settings are what the person wants; what is drawn is
   `WorkspaceLayout.fitted(to:)` that width, so the centre column is never under
   `WorkspaceMetrics.centreMinimumWidth` (440, one card of 200 plus margins): with the
-  sidebar (258) and inspector (300) both wanted, the inspector gives way under 998 (the
-  selection bar stands in) and the sidebar under 698 (the strip); wanted alone, the
+  sidebar (240) and inspector (300) both wanted, the inspector gives way under 980 (the
+  selection bar stands in) and the sidebar under 680; wanted alone, the
   inspector holds to 740. Widening brings back what was wanted, a resize writes no setting,
   and a panel the person closed stays closed at any width. A toggle goes by what is drawn:
   opening a panel the window has no room for grows the window to fit it, as a Finder window
@@ -344,35 +409,46 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   the screen, nothing in full screen). The panel keeps the width only as the last breakpoint
   passed (`WorkspaceLayout.step`), so a drag redraws it when a column comes or goes, not at
   every point. A column that comes or goes slides at its full width past the window's edge
-  (`.move` on the sidebar and the inspector) while the centre takes the room, the selection
-  bar slides off the bottom and the strip fades on the centre's moving edge (an offset of
-  the sidebar's width: a view that arrives is laid out where it will end, and a strip that
-  only faded stood over the sidebar still sliding out), all on `Motion.column` (an ease-out with
+  (`.move` on the sidebar and the inspector) while the centre takes the room and the selection
+  bar slides off the bottom, all on `Motion.column` (an ease-out with
   no ease-in, 0.42 s; `research/2026-12-10/panel-motion`), set by one `.animation` on the
   columns for a change of `shown`. Each sliding part is a `geometryGroup` (`movesAsOnePiece`),
   so its insides are placed once and only the whole moves: without it a button's words
   stood apart from the button on the way in, and a `transaction` that took the animation
   from the insides took it from the slide too. Nothing animates with Reduce Motion on or while the
   person drags the window's edge (`WindowReach.isResizing`). `WorkspaceTypesTests` holds the fitting; the `workspace-fit-bar` and
-  `-fit-strip` scenes draw every column wanted one point under each breakpoint. Both bars
-  (`SelectionBar`, `SeveralClipsBar`) draw `.raisedBar()`: a `Palette.raisedBar` fill, a
-  1 pt top edge and an upward shadow, over the whole height the panel gives the bar
-  (`maxHeight: .infinity` before it; without that the surface was a band as tall as the
-  controls with canvas above and below), with filled and outlined icon buttons;
-  `WorkspaceMetrics.selectionBarHeight` is 60. Nothing
+  `-fit-strip` scenes draw every column wanted one point under each breakpoint, and the
+  `workspace-header-*` scenes the header in one row, in two and at 440, at rest, recording
+  and paused. Both bars
+  (`SelectionBar`, `SeveralClipsBar`) draw `.raisedBar()`: a rounded panel of chrome 8 pt
+  in from the column's sides and foot, inside the height the panel gives the bar
+  (`WorkspaceMetrics.selectionBarHeight`, 60), with filled and outlined icon buttons. The
+  bar floats: it is the centre column's bottom `safeAreaInset`, so the clips scroll on
+  under it and their last row stops above it.
+  Chrome (`Chrome.swift`) is one surface, `chrome(in:)`: system glass in the running app,
+  on the header (the toolbar and the capture row as one rectangle), the sidebar (a
+  rounded panel `ChromeMetrics.panelInset` in from the window's edge, no hairline beside
+  it), the two selection bars and `capsuleControl`. Glass does not draw offscreen (under
+  `cacheDisplay` it is bare text), so the snapshot tool sets the `flatChrome` environment
+  value and the pictures show `Palette.chrome` and a hairline instead: a snapshot shows
+  where chrome is, never how the glass looks. Seen in the running app, light and dark:
+  the header, the sidebar panel, a selection bar over the clips, the One Video capsule.
+  Not chrome: the inspector (`Palette.inspector`), day surfaces, clip cards, and the
+  menu-bar panel. New chrome uses `chrome(in:)`; it calls no `glassEffect` of its own. Nothing
   squeezes: the selection bar, the toolbar
   and the strip each step down through ordered arrangements in a `ViewThatFits`, widest
   first. The bar (`SelectionBar.Arrangement.ordered`) drops the metadata line, then turns
   the speed control into a menu, then Inspect and Export / Open into icons, and cuts only
   its title column with an ellipsis; its speed control takes its own width (a fixed one let
   its segments run under the next button). The toolbar narrows the filter field, then
-  Finder and sort lose their words, then the title goes. The strip cuts the display name,
-  then "Stats & Display" becomes its icon. `WorkspaceResponsiveTests` holds the order and
+  Finder and sort lose their words, then the title goes. The capture row cuts the display name,
+  then "Stats & Display" becomes its icon, then today's total goes, then the display's
+  name; Record, Pause, the state and the clock stay. `WorkspaceResponsiveTests` holds the order and
   that the narrowest step of each fits the smallest centre column; the `workspace-w440` to
   `-w760`, `workspace-bar-min`, `-bar-900` and `-all-min` snapshot scenes draw them. In
   the window a click selects a clip (⌘-click and ⇧-click select several, see Sessions) and a
   double-click plays its share copy; Escape clears the filter's text, then the chips, then the selection. There is
-  one share speed for every clip (`MenuSettings.playSpeed`, set from the bar or a tile).
+  one share speed for every clip (`MenuSettings.playSpeed`, set from the bar or the inspector's segments).
   The inspector plays the share copy of that speed inline and makes one first when there is
   none; it never plays the 1 fps master. For this app's own recording in progress it draws
   the live preview instead, through `Clip.livePicture` read by `ClipPicture` inside
@@ -380,7 +456,7 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   `theInspectorOfTheRecordingInProgressDrawsTheLivePictureInItsLeaf`). A clip's search text holds its `usedApps`
   (`ClipDetails.apps`, read with its context line, in memory), so a filter by an app's name
   finds every clip that used it, not only the ones it led. Each row of the overview's "Apps
-  in front" (the sidebar and the strip's popover; not the menu-bar panel, which has no
+  in front" (the "Stats & Display" popover; not the menu-bar panel, which has no
   filter) is a button that toggles that app's filter chip, and every row whose app has a
   chip is marked. `OverviewDetails` compares `filteredApp` (a `Set<String>`) and never the
   `setFilter` closure. `ClipFilters` holds the chips: apps (an exact name in `usedApps`,
@@ -407,13 +483,97 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   in user defaults (`workspaceShowsSidebar`, `workspaceShowsInspector`); the selection is
   not. Shortcuts: ⌘B sidebar and ⇧⌘B inspector (the toolbar toggles), ⌘F filter (the toolbar),
   and ⌘R Record, ⌘, Preferences, Escape and ⌘Q (`WorkspacePanel`'s hidden buttons, so they
-  work whatever is hidden). Each is bound once; `WorkspaceShortcutTests` checks it in the
+  work whatever is hidden), and ⌘1 to ⌘9 for the library's places (`LibraryScope.places`:
+  All Clips, Favorites, Made Videos, then the first six projects in list order, so a
+  project's number moves with the list; `WorkspaceKeys.Key.place`). A number goes there
+  with the sidebar hidden or a section put away, leaves open Preferences open (the centre
+  changes beside them; `aNumberKeyNeverClosesPreferences`), and does nothing with
+  no such row or under the project sheet; a row's help names its key. Seen in the running
+  app: both headings closed and opened, the + opening Projects, ⌘1, ⌘2, ⌘3, ⌘5 (a
+  project), ⌘9 with no row, ⌘3 with Preferences open (they stayed open and the centre showed Made
+  Videos), and a relaunch that came up with Projects put away. Each is bound once; `WorkspaceShortcutTests` checks it in the
   scenes and in the source. A shortcut's action only names its key to `WorkspaceKeys`
   (`keys.press(.sidebar)`), and every pass of `WorkspacePanel.body` sets what the keys do:
   a `keyboardShortcut` was seen to run a button's action from an earlier pass, with that
   pass's values, once text had been typed in the filter
   (`research/2026-12-09/stale-shortcuts`). Escape is not a button: `EscapeKey` reads it
   where key presses enter the app, for its own window only.
+  The list layout is a table (`WorkspaceClipTable`, hand-built so it draws offscreen and
+  keeps the window's own clicks): a header row that stays put, then one 38 pt row for
+  every clip the filter leaves, short ones too, with no days, no fold and no made videos.
+  Columns are Title (picture, headline, the orange tag), Date, Length, Size and Copies; a
+  click on Date, Length or Size sorts by it and a second click turns it round (`ClipSort`
+  has `shortest` and `smallest` for that), the sorted heading carrying a chevron. Columns
+  go by the centre column's width (`ClipTable.Fit`): Copies from 660, Size from 560, and
+  under 480 the Date is the day alone; Title and Length always stay.
+  `WorkspaceClipTableTests` holds it; the `workspace-list` and `workspace-table-*` scenes
+  draw it.
+  Notes (`ClipNotes` in core: a title, favorite, one project id; a favorite is stored under the key `keeper`, its first name, so earlier notes files still read; `ProjectList`: id, name,
+  one of seven colours; both through `NumberedJSON`, see "Never delete"): the library
+  listing reads each recording's newest notes into `Recording.notes`, so a change is in
+  the derive key by itself, and `refresh()` reads the project list into
+  `RecorderModel.projects`. They stay on this Mac; no share copy or session sidecar names
+  them. The model writes (`setTitle`, `setFavorite`, `setProject`, `newProject`,
+  `renameProject`, `recolourProject`, `removeProject`; a change that changes nothing
+  writes nothing; a failure is `notesFailure`, one warning line under the title field)
+  and lists again; these small writes run on the main actor. A title replaces
+  `Clip.headline` everywhere, the menu-bar panel included (`automaticHeadline` is the
+  line without it, and search matches both). A clip with any note is never folded as
+  short. The inspector has a "Title" field (`ClipTitleField`: the draft is its own
+  state, saved on Return, on losing focus and when the field goes, so to the clip it was
+  typed for; empty is the automatic line; no pass while typing), a favorite button and a
+  Project menu; the right-click menu has the favorite item and a Project submenu; several
+  selected clips get one favorite button and one Project menu ("Mixed"). A favorite has a
+  star on its card and before its table title; a project is a dot and name on the card's
+  line and in the table's Copies cell. Favorites and a project are scopes narrowed in the
+  filter pass (`WorkspaceSearch.filter(favoritesOnly:projectID:)`; the scope is in the
+  derive key and not in `Base`: one pass, no new base); a scope whose project is gone is
+  All Clips (`LibraryScope.resolved`). Projects reach the menus through the
+  `projectContext` environment value set in `WorkspacePanel`, which owns `ProjectSheet`
+  (new and edit: a name and a colour) and the confirmation before a project is removed
+  (its clips keep their notes and show no project). Escape goes to the sheet or the
+  confirmation, then the title field (the stored title back, focus dropped), then
+  Preferences, the filter, the chips, the selection. `ClipNotesTests`, `ProjectListTests`,
+  `NotesModelTests`, `FavoritesAndTitlesTests` and `ProjectsTests` hold it; the
+  `workspace-favorites*`, `workspace-project*` and `project-sheet*` scenes draw it. Seen in
+  the running app: a new project from the sheet, a title saved by Return and emptied
+  again, a favorite marked and unmarked. Not seen there: the menus, Rename, Remove, Escape.
+  Days in the window (`DayTimeline.swift`; the grid only: not the list, not the menu-bar
+  panel, not a flat sort): every day is open, and a day is one surface, open or closed
+  (`daySurface`: `Palette.strip`, radius 12, one `Palette.edge` line), with its heading
+  and chevron at the head in both states. An open day's heading, track, cards, short
+  clips' line and foot stay separate rows of the lazy stack, so cards are still made as
+  they scroll in, and each row draws its part of the surface (`DaySurface.Part`); a flat
+  sort has no surface and its cards lie on the canvas. The clips header's "View" menu (grid only)
+  has three kept options (`MenuSettings`, user defaults `workspaceFoldsShortClips`,
+  `workspaceCollapsesEarlierDays`, `workspaceShowsTimeline`): "Fold Clips Under a Minute"
+  (on), "Collapse Earlier Days" (off; on, every day but the first is one row) and
+  "Timeline" (on; the track under open days). In a list sorted by length or size there
+  are no days: the menu says so, disables the three and offers "Sort by Newest First". A search or a filter opens every day, and a
+  day the person opened or closed stays so for the session (`DayRows.isOpen`, `dayChoices`
+  in `WorkspacePanel`, the chevron beside a day's heading) until the collapse option is
+  toggled, which lets go of those choices. A day's short clips come after its cards
+  behind `ShortClipsLine`, a quiet line ("3 clips under a minute · 1 min · Show", then
+  "Hide" with the clips back in time order); with the fold option off there is no line
+  and no folding, and since folding is decided in the derive, `foldsShort` is part of
+  the derive key (one pass for a change; the other two options run none). An open day has
+  `DayTimelineBand` under its heading, with no box of its own: "When it happened", a track from 6 AM to 10 PM that
+  grows to the hour for a clip outside it, one block per clip from its start for its
+  recorded length (`DayTimeline.make`: start and length only, so a pause or a sleep ends a
+  block before the clock did; cut at midnight; at least 4 pt wide), a red line at the
+  present moment today. A block's colour is its lead app's (`AppTint`, a fixed hash of the
+  name, grey until the context is read; red while recording). A click on a block selects
+  its clip (a folded clip's day is unfolded first, `WorkspaceClipsPane.pick`: a clip is
+  selected only where it is listed; VoiceOver's press does the same); the pointer on a block rings its card and on a card marks its block through
+  `HoverLink`, which only `TrackBlock` and `LinkRing` read, so a hover redraws those
+  leaves and never the pane. A closed day is `DayRow` on the day's surface under its heading:
+  pictures of its three longest clips (`DaySummary`; start time and length on each; a
+  click selects, a double-click plays), "+2" for the rest (opens the day), up to two apps
+  with the recorded time of the clips each led (names only) and the same track 8 pt high.
+  It steps down in a `ViewThatFits`: fewer pictures, then no track. Both ask for the day's
+  context (`wantContext`, never a picture) when they come into view. None of it is in the
+  derive key. `DayTimelineTests` and `DayViewOptionsTests` hold the rules; the `workspace-days-open`,
+  `-days-w440`, `-days-collapsed`, `-short-shown` and `-no-timeline` scenes draw them.
   Playing in the window: the round button on a grid card plays the share copy in the
   card's picture (a card with no copy makes one first and does not play it). Only the
   button takes the press, which also selects the clip; two quick presses of it are play
@@ -445,13 +605,30 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   newest wanted clip first, and a clip leaving the view drops its queued read with
   `unwant`; a read already running and a search's context read are kept
   (`theClipAskedForLastIsReadFirst`, `anUnwantedQueuedClipIsNotRead`). App totals are read
-  only when the overview comes into view (`wantOverview`), not at launch. The sidebar's
-  live leaf reads nothing while the window is hidden. Two costs remain: an export progress
+  only when the overview comes into view (`wantOverview`), not at launch. The header's
+  clock reads nothing while the window is hidden. Two costs remain: an export progress
   report still re-derives the list, and `refresh()` still reads the library on the main
   actor. `WorkspaceLiveTests` evaluates every value the panel builds in the four
   layouts and expects no per-second read. Panes set type with `paneFont` and
   `paneMonoFont` (`PaneFont.swift`): the file guard's ban on `system(` also catches
   SwiftUI's sized system font.
+  Controls come from one family (`Controls.swift`), in the window and the menu-bar panel:
+  radius 8 (cards 12, chips a capsule), two heights (`ControlHeight`: 28 pt, and 34 pt for
+  a pane's main action), one hairline (`Palette.controlEdge`). A button is
+  `.buttonStyle(.control(kind))` on `ControlSurface`: `prominent` (accent: Export, Play,
+  OK), `standard` (outlined: Favorite, the bar's icons, the display and project menus),
+  `quiet` (the well: Inspect, Pause, "Stats & Display", `FoldRow`), `bare` (toolbar and
+  header icons, a fill only when on) and Record / Stop / Resume (`RecordButtonStyle`, one
+  style at both heights). A choice of a few is `SegmentedControl`, the grid/list switch's
+  look (`LayoutSwitch` is one; `SpeedSegments` is the share speed in the bar and both
+  inspectors, a tick on each speed a copy exists at; Appearance in Preferences). A menu
+  takes no button style of the app's, so its label is a `MenuFace` (the same surface, then
+  `MenuChevron`, the one menu chevron) and the menu is made plain with `controlMenu()`. A
+  heading or line that opens and closes leads with `DisclosureChevron` (right, turning
+  down). The One Video button and the videos menu share `capsuleControl`. The one
+  exception is a card's share and folder `Chip`: it lies on the picture, so it is 24 pt
+  with a solid fill (`Palette.controlOnPicture`). A new control uses these; it does not
+  draw its own rounded rectangle.
   The menu-bar panel (`MenuPanel`) has two panes, and in `.window` (`MenuPanel.Host.window`,
   which only the snapshot tool and tests still draw) that is its smallest size and it grows
   with the window, the clip grid adding columns. The left pane (`CapturePane`) has the
@@ -489,18 +666,19 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   (`Thumbnail`) and `SessionContext.line`, read when the clip comes into view
   (`RecorderModel.want`), two at a time, after its time away is known, at most three tries
   a launch, the 96 most recently shown pictures kept. A card leads with what was on screen
-  (`Clip.headline`); the one thing on its picture is how long the recording ran
-  (`recordedLength`, not the copy's length); the line under it is the time and what it is doing (`Clip.detail`),
+  (`Clip.headline`); its picture's badge is how long the recording ran
+  (`recordedLength`) and, in the window's grid, an arrow and how long the share copy of the speed in use plays
+  ("32 min → 32 s", `Clip.playLength(at:)`, time away left out, whether or not the copy exists); the line under it is the time and what it is doing (`Clip.detail`),
   then `Clip.tags` drawn by `ClipTags`: an orange "not closed" or "cut short", and a blue
   tag for each copy that exists (`Clip.made`, also ticked in the share menu; a narrow card
   shows "3 copies"). The picture's badges are overlays on a fixed frame: laid out with the
   filling picture they were pushed past its edges and cut off. Size and the copy's length are in the help. `ClipSort` (newest,
-  oldest, longest, largest; kept in user defaults, a recording in progress always first)
+  oldest, longest, largest, shortest, smallest; kept in user defaults, a recording in progress always first)
   orders the list in `MenuPanel`, from the sort menu in the clips header. By date,
   `ClipSection` puts the clips under day headings with the day's total ("Today · 47 min ·
   5 clips") and folds a day's brief clips (under a minute, closed cleanly, no copy; two or
   more) into one `FoldRow`, a disclosure button directly under the day's heading (and under
-  its session rows), in the window and the menu-bar panel: chevron right and "Show 3 clips
+  its session rows), in the menu-bar panel only (the window has `ShortClipsLine`, see Days in the window): chevron right and "Show 3 clips
   under a minute · 1 min", chevron down and "Hide …" when open; it stays in place, so it
   also folds them away; by length or size the list is flat. This app's own recording in progress shows the live preview. Click plays the share copy; under the pointer a
   share menu of the other speeds and the two full-size copies, each named by how long it
@@ -589,7 +767,8 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   app, so launch the dev build with `open --env ONEHERTZ_SHOW_IN_DOCK=1 <app>` (an ordinary
   app for that launch; the setting is not written) and ask for access to the dev bundle
   id. Count players with `heap <pid>`; measure with `top`, `footprint` and `sample`. What
-  such a tool cannot do in the background: send a ⌘-shortcut (those stay on
+  such a tool cannot do in the background: send a ⌘-shortcut (⌘ with a digit was seen to
+  arrive, 2026-12-11; ⌘, was refused; those stay on
   `WorkspaceShortcutTests` unless the maintainer hands over the screen). With the whole
   screen the tool's ⌘-shortcuts reach the app, but its Escape key was seen not to: ask the
   maintainer to press Escape. After a relaunch

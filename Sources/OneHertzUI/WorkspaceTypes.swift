@@ -11,6 +11,10 @@ package struct WorkspaceSelection: Equatable, Sendable {
     package private(set) var ids: Set<Recording.ID>
     /// Where a ⇧-click's range starts: the clip of the last click or ⌘-click.
     package private(set) var anchor: Recording.ID?
+    /// The order the person dragged several selected clips into, for the one video; empty
+    /// while it is the order they were recorded. A plain click, a ⇧-click and `clear` let
+    /// go of it; a ⌘-click keeps it. Session state, never kept.
+    package private(set) var order: [Recording.ID] = []
 
     package init(_ id: Recording.ID? = nil) {
         ids = id.map { [$0] } ?? []
@@ -57,12 +61,19 @@ package struct WorkspaceSelection: Equatable, Sendable {
     package mutating func select(_ recording: Recording) {
         ids = [recording.id]
         anchor = recording.id
+        order = []
+    }
+
+    /// The person's order for the one video: `ids` as dragged, or empty for the recorded order.
+    package mutating func reorder(_ ids: [Recording.ID]) {
+        order = ids.filter(self.ids.contains)
     }
 
     /// A ⌘-click: the clip joins the selection, or leaves it.
     package mutating func toggle(_ recording: Recording) {
         ids.formSymmetricDifference([recording.id])
         anchor = recording.id
+        order.removeAll { !ids.contains($0) }
     }
 
     /// A ⇧-click: every clip from the last clicked one to this one, in the order shown,
@@ -74,6 +85,7 @@ package struct WorkspaceSelection: Equatable, Sendable {
             return
         }
         ids = Set(visible[min(from, to)...max(from, to)])
+        order = []
     }
 
     package mutating func click(_ recording: Recording, _ kind: Click, in visible: [Recording.ID]) {
@@ -87,6 +99,7 @@ package struct WorkspaceSelection: Equatable, Sendable {
     package mutating func clear() {
         ids = []
         anchor = nil
+        order = []
     }
 
     /// Lets go of every selected clip that is not in `visible` (filtered out, folded away,
@@ -97,6 +110,7 @@ package struct WorkspaceSelection: Equatable, Sendable {
         let kept = ids.intersection(visible.map(\.recording.id))
         guard kept != ids else { return false }
         ids = kept
+        order.removeAll { !kept.contains($0) }
         if let anchor, !kept.contains(anchor) { self.anchor = nil }
         return true
     }
@@ -107,25 +121,55 @@ package struct WorkspaceSelection: Equatable, Sendable {
 package struct SeveralClips {
     /// The selected clips, in the order shown.
     package let clips: [Clip]
-    /// The clips one video can hold, oldest first, the order it plays: recordings that are
-    /// not in progress and have a length (a cut-off one that `Recovery` could read counts).
+    /// The clips one video can hold, in the order it plays: oldest first, or the order the
+    /// person dragged them into. Recordings that are not in progress and have a length (a
+    /// cut-off one that `Recovery` could read counts).
     package let usable: [Clip]
+    /// Whether the play order is the person's and differs from the order recorded.
+    package let isCustomOrder: Bool
     /// The rest: a recording in progress, or one cut off with nothing to read back.
     package let leftOut: [Clip]
 
-    package init(_ clips: [Clip]) {
+    /// `order` is the person's order (`WorkspaceSelection.order`): the clips it names come
+    /// first, as it has them, and any it does not name follow, oldest first.
+    package init(_ clips: [Clip], order: [Recording.ID] = []) {
         self.clips = clips
         let (usable, leftOut) = (clips.filter(Self.isUsable), clips.filter { !Self.isUsable($0) })
-        self.usable = usable.sorted {
+        let recorded = usable.sorted {
             ($0.recording.created ?? .distantPast, $0.recording.name) < ($1.recording.created ?? .distantPast, $1.recording.name)
         }
+        let place = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        let arranged = order.isEmpty ? recorded
+            : recorded.filter { place[$0.recording.id] != nil }.sorted { place[$0.recording.id]! < place[$1.recording.id]! }
+                + recorded.filter { place[$0.recording.id] == nil }
+        self.usable = arranged
+        self.isCustomOrder = arranged.map(\.recording.id) != recorded.map(\.recording.id)
         self.leftOut = leftOut
+    }
+
+    /// The usable clips' ids after the one at `from` is moved to `to`: what a drag hands back.
+    package func moved(from: Int, to: Int) -> [Recording.ID] {
+        let ids = usable.map(\.recording.id)
+        guard ids.indices.contains(from), ids.indices.contains(to), from != to else { return ids }
+        var rest = ids.enumerated().filter { $0.offset != from }.map(\.element)
+        rest.insert(ids[from], at: to)
+        return rest
+    }
+
+    /// Whether every usable clip is already a favorite.
+    package var allAreFavorites: Bool { !usable.isEmpty && usable.allSatisfy(\.isFavorite) }
+
+    /// The one favorite button's words: "Mark 3 as Favorites", or "Remove 3 from Favorites" when
+    /// all of them already are. Nil with no usable clip.
+    package var favoriteTitle: String? {
+        guard !usable.isEmpty else { return nil }
+        return allAreFavorites ? "Remove \(usable.count) from Favorites" : "Mark \(usable.count) as Favorites"
     }
 
     static func isUsable(_ clip: Clip) -> Bool { !clip.recording.isInProgress && clip.recording.summary != nil }
 
     /// What "Export as One Video" is handed; empty with fewer than two usable clips.
-    package var recordings: [Recording] { SessionText.recordings(clips) }
+    package var recordings: [Recording] { usable.count >= 2 ? usable.map(\.recording) : [] }
     package var canExport: Bool { !recordings.isEmpty }
 
     /// "3 clips".
@@ -146,8 +190,11 @@ package struct SeveralClips {
     /// Under the summary: why the button is off, what is left out, or the order.
     package var note: String {
         if !canExport { return Self.tooFewNote }
+        if isCustomOrder { return Self.customOrderNote }
         return leftOut.isEmpty ? Self.orderNote : Self.leftOutNote
     }
+
+    package static let customOrderNote = "In your order"
 
     package static let orderNote = "In the order they were recorded"
     package static let leftOutNote = "Only finished recordings go into one video"
@@ -161,6 +208,65 @@ package struct SeveralClips {
             total + kind.seconds(masterFrames: clip.recording.summary?.frames ?? 0, away: clip.recording.away)
         }
         return "~\(WorkspaceText.duration(seconds)) MP4"
+    }
+
+    /// One clip's part of the one video, as the inspector's strip draws it.
+    package struct Segment: Identifiable {
+        package let id: Recording.ID
+        /// Its place in the video, from 1.
+        package let number: Int
+        /// The app that led the clip (the strip's colour); nil until its context is read.
+        package let app: String?
+        /// Its share of the video's playing time, 0 to 1. Time away is left out, as in the video.
+        package let fraction: Double
+        /// "1. Figma · Menubar UI · 2 min · 38% of the video".
+        package let help: String
+    }
+
+    /// The usable clips in play order, each with its share of the video. Shares are equal
+    /// when no clip has a frame to count.
+    package func sequence(speed: ShareExporter.Speed) -> [Segment] { Self.sequence(of: usable, speed: speed) }
+
+    /// The same for any clips, in the order given (a made video's own order).
+    package static func sequence(of usable: [Clip], speed: ShareExporter.Speed) -> [Segment] {
+        let kind = RecordingLibrary.Copy.Kind.share(speed: speed, height: RecordingLibrary.Copy.Kind.standardHeight)
+        let seconds = usable.map { kind.seconds(masterFrames: $0.recording.summary?.frames ?? 0, away: $0.recording.away) }
+        let total = seconds.reduce(0, +)
+        return usable.enumerated().map { index, clip in
+            let fraction = total > 0 ? seconds[index] / total : 1 / Double(usable.count)
+            let percent = Int((fraction * 100).rounded())
+            let share = percent < 1 ? "under 1% of the video" : "\(percent)% of the video"
+            let parts = ["\(index + 1). \(clip.headline)", clip.recordedLength, share].compactMap { $0 }
+            return Segment(
+                id: clip.recording.id, number: index + 1, app: clip.details.apps.first, fraction: fraction,
+                help: parts.joined(separator: " · "))
+        }
+    }
+
+    /// How wide each segment is drawn in a strip `width` wide: its share of the room, but
+    /// never under `minimum`, so a clip of a few seconds can still be seen and pointed at.
+    /// With more clips than the minimum has room for, they share the strip equally with no gaps.
+    package static func widths(
+        _ fractions: [Double], in width: CGFloat, spacing: CGFloat = 2, minimum: CGFloat = 4
+    ) -> (widths: [CGFloat], spacing: CGFloat) {
+        let count = CGFloat(fractions.count)
+        guard count > 0, width > 0 else { return ([], spacing) }
+        let room = width - spacing * (count - 1)
+        guard room >= minimum * count else { return (Array(repeating: width / count, count: fractions.count), 0) }
+        // Clips at the minimum take their room first; the rest share what is left by length.
+        var fixed = Set<Int>()
+        while true {
+            let free = room - minimum * CGFloat(fixed.count)
+            let share = fractions.enumerated().filter { !fixed.contains($0.offset) }.reduce(0) { $0 + $1.element }
+            let small = fractions.indices.filter { !fixed.contains($0) && (share > 0 ? CGFloat(fractions[$0] / share) * free : 0) < minimum }
+            if small.isEmpty || fixed.count + small.count == fractions.count {
+                if fixed.count + small.count == fractions.count, share <= 0 {
+                    return (Array(repeating: room / count, count: fractions.count), spacing)
+                }
+                return (fractions.indices.map { fixed.contains($0) ? minimum : max(minimum, CGFloat(fractions[$0] / share) * free) }, spacing)
+            }
+            fixed.formUnion(small)
+        }
     }
 
     /// The button's words: the title, or how far the video of these clips has got.
@@ -190,7 +296,7 @@ package struct SeveralClips {
         if let existing { return SessionText.openHelp(count: recordings.count, speed: existing.speed) }
         if !canExport { return Self.tooFewNote }
         if session != nil { return isMaking(session) ? SessionText.progress(session?.fraction ?? 0) : SessionText.busyHelp }
-        return SessionText.help(count: recordings.count, speed: speed)
+        return SessionText.help(count: recordings.count, speed: speed, custom: isCustomOrder)
     }
 
     /// "Today 9:58 AM", for a clip's row in the list.
@@ -409,7 +515,7 @@ package enum WorkspaceSearch {
     /// picture is needed.
     package static func haystack(_ clip: Clip) -> String {
         [
-            clip.headline, clip.details.apps.joined(separator: " "), clip.title, clip.recording.name,
+            clip.headline, clip.automaticHeadline, clip.details.apps.joined(separator: " "), clip.title, clip.recording.name,
             clip.details.displayName ?? "", clip.tags.map(\.text).joined(separator: " "),
         ]
         .joined(separator: " ").lowercased()
@@ -449,12 +555,15 @@ package enum WorkspaceSearch {
     /// change nothing.
     package static func filter(
         _ sections: [ClipSection], query: String, filters: ClipFilters = ClipFilters(),
-        startOfToday: Date? = nil, calendar: Calendar = .current,
+        startOfToday: Date? = nil, calendar: Calendar = .current, favoritesOnly: Bool = false, projectID: String? = nil,
         haystack: (Clip) -> String = { WorkspaceSearch.haystack($0) }
     ) -> [ClipSection] {
-        guard isActive(query, filters: filters) else { return sections }
+        guard isActive(query, filters: filters) || favoritesOnly || projectID != nil else { return sections }
         return sections.compactMap { section in
-            let clips = filter(section.clips, query: query, filters: filters, startOfToday: startOfToday, calendar: calendar, haystack: haystack)
+            var clips = section.clips
+            if favoritesOnly { clips = clips.filter(\.isFavorite) }
+            if let projectID { clips = clips.filter { $0.recording.notes?.project == projectID } }
+            clips = filter(clips, query: query, filters: filters, startOfToday: startOfToday, calendar: calendar, haystack: haystack)
             guard !clips.isEmpty else { return nil }
             return ClipSection(
                 id: section.id, day: section.day, title: section.title,
@@ -500,9 +609,6 @@ package struct WorkspaceLayout: Equatable, Sendable {
         self.showsInspector = showsInspector
     }
 
-    /// The compact strip under the toolbar (Record, the display, today's total, "Stats & Display").
-    package var showsStrip: Bool { !showsSidebar }
-
     /// The bottom selection bar: only with the inspector hidden and a clip (or several) selected.
     package func showsSelectionBar(hasSelection: Bool) -> Bool {
         !showsInspector && hasSelection
@@ -545,9 +651,109 @@ package struct WorkspaceLayout: Equatable, Sendable {
     package var widthToShowInspector: CGFloat { WorkspaceLayout(showsSidebar: showsSidebar, showsInspector: true).fittingWidth }
 }
 
+/// What the left panel has chosen for the centre column: every clip, or the videos made of
+/// several clips. Kept for the session only, like the selection.
+package enum LibraryScope: Hashable, Sendable {
+    case all, favorites, madeVideos
+    /// The clips of one project, by its id.
+    case project(String)
+
+    /// The rows the sidebar always has, in order.
+    package static let fixed: [LibraryScope] = [.all, .favorites, .madeVideos]
+
+    package var title: String {
+        switch self {
+        case .all: "All Clips"
+        case .favorites: "Favorites"
+        case .madeVideos: "Made Videos"
+        case .project: "Project"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .all: "square.stack"
+        case .favorites: "star"
+        case .madeVideos: "film.stack"
+        case .project: "circle.fill"
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .all: "Every recording, by day"
+        case .favorites: "The recordings you marked to keep"
+        case .madeVideos: "The videos made of several clips, newest first"
+        case .project: "The recordings you put in this project"
+        }
+    }
+
+    /// What ⌘1 to ⌘9 go to, in order: the fixed rows, then the first projects of the list.
+    /// A project's number is its place in the list, so it moves when the list does.
+    package static func places(projects: [ProjectList.Project]) -> [LibraryScope] {
+        Array((fixed + projects.map { .project($0.id) }).prefix(placeLimit))
+    }
+
+    package static let placeLimit = 9
+
+    /// "⌘2" for the scope a number key goes to; nil for a project past the ninth place.
+    func keys(in projects: [ProjectList.Project]) -> String? {
+        Self.places(projects: projects).firstIndex(of: self).map { "⌘\($0 + 1)" }
+    }
+
+    /// The row's help with its key: "Every recording, by day (⌘1)".
+    func help(in projects: [ProjectList.Project]) -> String {
+        keys(in: projects).map { "\(help) (\($0))" } ?? help
+    }
+
+    /// The project's id, for a project scope.
+    var projectID: String? {
+        if case .project(let id) = self { return id }
+        return nil
+    }
+
+    /// The scope as drawn: a project that is no longer in the list is All Clips.
+    func resolved(in projects: [ProjectList.Project]) -> LibraryScope {
+        guard let id = projectID else { return self }
+        return projects.contains { $0.id == id } ? self : .all
+    }
+}
+
+/// What the library takes on disk, as far as the listing already knows it: the masters and
+/// the made videos. The copies inside a recording's folder are not sized by the listing,
+/// so they are not counted, and the panel says so.
+package struct LibraryFootprint: Equatable, Sendable {
+    package var masters: Int
+    package var madeVideos: Int
+
+    package init(masters: Int = 0, madeVideos: Int = 0) {
+        self.masters = masters
+        self.madeVideos = madeVideos
+    }
+
+    package init(recordings: [Recording], sessions: [SessionCopy]) {
+        self.init(masters: recordings.reduce(0) { $0 + $1.bytes }, madeVideos: sessions.reduce(0) { $0 + $1.bytes })
+    }
+
+    package var total: Int { masters + madeVideos }
+
+    /// "Masters 3.04 GB · made videos 120 MB"; the masters alone when no video is made.
+    package var breakdown: String {
+        madeVideos > 0 ? "Masters \(Format.size(masters)) · made videos \(Format.size(madeVideos))" : "Masters only"
+    }
+
+    package static let title = "Library Footprint"
+    package static let help = "The masters and the made videos. Copies inside a recording's folder are not counted."
+}
+
 /// The window's measurements, shared by the panes and the window.
 package enum WorkspaceMetrics {
-    package static let sidebarWidth: CGFloat = 258
+    package static let sidebarWidth: CGFloat = 240
+    /// From this width the capture controls sit in the toolbar's own row; under it they
+    /// take a row of their own below it. A fixed width, not "when it fits": what the row
+    /// holds grows when a recording starts, and the header must not jump then.
+    /// `theCaptureControlsFitTheToolbarFromTheOneRowWidth` holds it to the widest state.
+    package static let oneRowHeaderWidth: CGFloat = 1160
     package static let inspectorWidth: CGFloat = 300
     package static let centreMinimumWidth: CGFloat = 440
     package static let selectionBarHeight: CGFloat = 60
