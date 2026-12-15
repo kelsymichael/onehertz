@@ -573,9 +573,10 @@ package enum WorkspaceSearch {
 
     /// The clips a person can see: every clip of the sections, less the folded ones of a day
     /// whose short clips are not opened out (`unfolded` holds the days that are).
-    package static func visible(_ sections: [ClipSection], unfolded: Set<Date> = []) -> [Clip] {
+    /// `everyClip` is the list layout, whose table has a row for the folded ones too.
+    package static func visible(_ sections: [ClipSection], unfolded: Set<Date> = [], everyClip: Bool = false) -> [Clip] {
         sections.flatMap { section in
-            section.shown(unfolded: section.day.map(unfolded.contains) ?? false)
+            section.shown(unfolded: everyClip || (section.day.map(unfolded.contains) ?? false))
         }
     }
 
@@ -753,7 +754,7 @@ package enum WorkspaceMetrics {
     /// take a row of their own below it. A fixed width, not "when it fits": what the row
     /// holds grows when a recording starts, and the header must not jump then.
     /// `theCaptureControlsFitTheToolbarFromTheOneRowWidth` holds it to the widest state.
-    package static let oneRowHeaderWidth: CGFloat = 1160
+    package static let oneRowHeaderWidth: CGFloat = 900
     package static let inspectorWidth: CGFloat = 300
     package static let centreMinimumWidth: CGFloat = 440
     package static let selectionBarHeight: CGFloat = 60

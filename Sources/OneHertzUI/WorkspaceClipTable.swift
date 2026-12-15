@@ -64,6 +64,11 @@ enum ClipTable {
         }
     }
 
+    /// A column that comes or goes with the width slides by its own width at the table's
+    /// trailing edge, as the columns before it do: a fade left it standing where the others
+    /// were moving to, text over text.
+    static var columnTransition: AnyTransition { .move(edge: .trailing) }
+
     static let rowHeight: CGFloat = 38
     static let headerHeight: CGFloat = 28
     static let fullDateWidth: CGFloat = 140
@@ -172,6 +177,9 @@ struct WorkspaceClipTable: View {
                 }
             }
         }
+        // The cells are placed inside the table, so when a side panel comes or goes they
+        // glide with its edges and not each from its own place in the window.
+        .geometryGroup()
     }
 }
 
@@ -221,6 +229,7 @@ struct ClipTableHeader: View {
         }
         .frame(width: Self.width(column, fit), alignment: .leading)
         .frame(maxWidth: column == .title ? .infinity : nil, alignment: .leading)
+        .transition(ClipTable.columnTransition)
     }
 
     static func width(_ column: ClipTable.Column, _ fit: ClipTable.Fit) -> CGFloat? {
@@ -272,7 +281,12 @@ struct ClipTableRow: View {
                 }
                 Spacer(minLength: 0)
             }
+            // The title is cut for its new width at once and the cell's edge, which moves
+            // with the columns, uncovers or covers it: a text whose width was animated drew
+            // its ellipsis apart from its words on the way, or ran on under the date.
+            .transaction { $0.animation = nil }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .clipped()
             Text(ClipTable.dateText(clip.recording.created, short: fit.shortDate, now: now, calendar: calendar))
                 .font(.paneFont(12))
                 .foregroundStyle(.secondary)
@@ -289,6 +303,7 @@ struct ClipTableRow: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .frame(width: ClipTable.sizeWidth, alignment: .trailing)
+                    .transition(ClipTable.columnTransition)
             }
             if fit.showsCopies {
                 HStack(spacing: 6) {
@@ -296,6 +311,7 @@ struct ClipTableRow: View {
                     if let project { ProjectTag(project: project).font(.paneFont(10.5)) }
                 }
                     .frame(width: ClipTable.copiesWidth, alignment: .leading)
+                    .transition(ClipTable.columnTransition)
             }
         }
         .padding(.horizontal, WorkspaceClipsPane.sidePadding)

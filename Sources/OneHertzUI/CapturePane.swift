@@ -291,15 +291,28 @@ struct PreviewCard: View {
 
     static let height: CGFloat = 112
 
+    /// The newest frame, while there is one to show.
+    private var picture: CGImage? {
+        !state.isPaused && (state.isRecording || state.phase == .starting) ? image : nil
+    }
+
     var body: some View {
         ZStack {
+            // The picture is an overlay on the card's own frame, so it fills the card and
+            // sets no size. Laid out in the stack, a picture taller than the card (16:10 in
+            // a card over 179 pt wide) made the stack that tall, and the fixed frame then
+            // centred it and cut its top off: in the 300 pt popover the clock's pill lost
+            // its upper half (the `stats-popover-recording` scene, 2026-12-15).
             Rectangle().fill(Palette.blank)
-            if !state.isPaused, state.isRecording || state.phase == .starting, let image {
-                Image(decorative: image, scale: 1)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .overlay(Color.black.opacity(0.12))
-            } else {
+                .overlay {
+                    if let picture {
+                        Image(decorative: picture, scale: 1)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .overlay(Color.black.opacity(0.12))
+                    }
+                }
+            if picture == nil {
                 ScreenSketch(name: state.display?.name ?? "Display")
                     .padding(.horizontal, 22)
                     .padding(.top, 32)
@@ -327,11 +340,13 @@ struct PreviewCard: View {
         .accessibilityLabel(Self.spoken(state: state))
     }
 
+    /// On the card's dark pill in either appearance, so fixed colours: in the menu-bar
+    /// panel a system colour there was dulled in the light appearance (`Palette.recordRed`).
     private var liveDot: Color {
         switch state.phase {
-        case .ready: .green
-        case .starting, .saving, .paused: .orange
-        case .recording: .red
+        case .ready: Palette.readyGreen
+        case .starting, .saving, .paused: Palette.waitingOrange
+        case .recording: Palette.recordRed
         }
     }
 
@@ -498,7 +513,9 @@ struct RecordButtonStyle: ButtonStyle {
             if isRecording {
                 RoundedRectangle(cornerRadius: 2, style: .continuous).fill(.white).frame(width: dot, height: dot)
             } else {
-                Circle().fill(.red).frame(width: dot, height: dot)
+                // A fixed red: the button is the window's opposite, and on it the menu-bar
+                // panel dulled the system's (`Palette.recordRed`).
+                Circle().fill(Palette.recordRed).frame(width: dot, height: dot)
             }
             ViewThatFits(in: .horizontal) {
                 configuration.label.lineLimit(1)

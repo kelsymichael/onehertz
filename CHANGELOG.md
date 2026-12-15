@@ -6,6 +6,33 @@ the source but not yet in a download are listed under Unreleased.
 
 ## Unreleased
 
+## 0.12.0 (alpha), 2026-12-15
+
+- **Glass only where something floats.** The header and the sidebar are one frame around
+  the clips, see-through to what is behind the window, and the sidebar runs to the
+  window's edge, as sidebars do again on macOS 27. The bar for a selected clip is the one
+  glass surface, and it has a shadow so it reads as lifted off the clips. The Record
+  button is solid again: on the glass header it looked switched off whenever the window
+  was not in front. The header's Finder and Stats & Display labels are in the text
+  colour: accent blue was faint on the frame.
+- **Record is solid in the menu-bar panel.** It was a pale grey there, as if it were
+  switched off, in the one place most presses of it are made, and its red dot was
+  dulled. Both are clear now, in light and in dark.
+- **The clip actions are over the clips.** The filter field, the sort and the grid or
+  list switch moved from the window's toolbar to the bar directly over the clips, beside
+  Filter and View: next to what they change. Made Videos, which none of them acted on,
+  no longer shows them.
+- **Stats & Display is easier to read.** The popover is wider, has a solid ground (a
+  clip's picture behind it used to colour the figures) a shade off the clips behind it,
+  so its edge and its three figures stand out, is as tall as what it holds so the last
+  app is no longer cut off, and its small text is darker. An app's row lights under the
+  pointer and says it can be clicked to filter. A click on Stats & Display with the
+  popover open closes it; it used to open straight back.
+- **A welcome on first launch.** A new window says what OneHertz does, shows the two
+  permissions it needs (Screen Recording and notifications) with what each is for, and
+  lets you pick light or dark and whether the app shows in the Dock, the menu bar or
+  both. "Show Welcome…" in Preferences opens it again.
+
 ## 0.11.0 (alpha), 2026-12-11
 
 - **Glass on the window's frame.** The header, the sidebar, the bar for a selected clip

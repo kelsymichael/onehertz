@@ -297,6 +297,7 @@ package final class RecorderModel {
         if defaults.object(forKey: Keys.workspaceShowsTimeline) != nil { workspaceShowsTimeline = defaults.bool(forKey: Keys.workspaceShowsTimeline) }
         workspaceCollapsesLibrary = defaults.bool(forKey: Keys.workspaceCollapsesLibrary)
         workspaceCollapsesProjects = defaults.bool(forKey: Keys.workspaceCollapsesProjects)
+        if let raw = defaults.string(forKey: Onboarding.stepKey), let step = OnboardingStep(rawValue: raw) { onboardingStep = step }
         updater.finishWork = { [weak self] in await self?.finishBeforeQuit() }
         releaseUpdater.isRecording = { [weak self] in self?.isRecording ?? false }
         screenObserver = NotificationCenter.default.addObserver(
@@ -1191,6 +1192,110 @@ package final class RecorderModel {
     func openFolder() {
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         NSWorkspace.shared.open(root)
+    }
+
+    // MARK: The first-run window
+
+    /// The page the first-run window is on, kept so that reopening the app for the Screen
+    /// Recording grant comes back to it.
+    package private(set) var onboardingStep = OnboardingStep.welcome
+    package private(set) var screenAccess = ScreenAccess.notAsked
+    package private(set) var notificationAccess = NotificationAccess.unavailable
+    /// What macOS says about recording the screen. A test sets its own.
+    @ObservationIgnored package var screenProbe: @MainActor () -> Bool = { CGPreflightScreenCaptureAccess() }
+    @ObservationIgnored package var screenRequest: @MainActor () -> Void = { _ = CGRequestScreenCaptureAccess() }
+    @ObservationIgnored private lazy var hadScreenAccessAtLaunch = screenProbe()
+    @ObservationIgnored private var accessCheck: Task<Void, Never>?
+    /// Set by the app: closes the first-run window and opens the workspace.
+    @ObservationIgnored package var onOnboardingFinished: (@MainActor () -> Void)?
+    /// Set by the app: opens the first-run window again (Preferences).
+    @ObservationIgnored package var onShowWelcome: (@MainActor () -> Void)?
+
+    /// Whether the first-run window opens at this launch. It lists the library's folder.
+    package func needsOnboarding(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        Onboarding.isNeeded(
+            done: defaults.bool(forKey: Onboarding.doneKey), hasScreenAccess: hadScreenAccessAtLaunch,
+            hasRecordings: !RecordingLibrary.recordings(in: root, limit: 1).isEmpty, environment: environment)
+    }
+
+    package var onboardingState: OnboardingState {
+        OnboardingState(
+            step: onboardingStep, screen: screenAccess, notifications: notificationAccess,
+            canReopen: SystemAlerts.isAvailable)
+    }
+
+    package func setOnboardingStep(_ step: OnboardingStep) {
+        guard step != onboardingStep else { return }
+        onboardingStep = step
+        defaults.set(step.rawValue, forKey: Onboarding.stepKey)
+    }
+
+    /// Reads both permissions from macOS. The first-run window calls it once a second while
+    /// it shows: the person changes them in System Settings. Nothing is set unless changed.
+    package func checkAccess() {
+        let screen = ScreenAccess.resolve(
+            atLaunch: hadScreenAccessAtLaunch, now: screenProbe(), asked: defaults.bool(forKey: Onboarding.askedScreenKey))
+        if screen != screenAccess { screenAccess = screen }
+        guard accessCheck == nil else { return }
+        accessCheck = Task { [weak self, alerts] in
+            let access = await alerts.access()
+            guard let self else { return }
+            self.accessCheck = nil
+            if access != self.notificationAccess { self.notificationAccess = access }
+        }
+    }
+
+    /// macOS puts its Screen Recording dialog to the person once; after that the switch is
+    /// in System Settings.
+    package func askForScreenAccess() {
+        if defaults.bool(forKey: Onboarding.askedScreenKey) {
+            openScreenRecordingSettings()
+        } else {
+            defaults.set(true, forKey: Onboarding.askedScreenKey)
+            screenRequest()
+        }
+        checkAccess()
+    }
+
+    package func askForNotifications() {
+        Task { [weak self, alerts] in
+            _ = await alerts.isAllowed(asking: true)
+            self?.checkAccess()
+        }
+    }
+
+    package func openNotificationSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// Opens the app again so that macOS applies a new Screen Recording grant, after any
+    /// recording and copy has finished. Only an app bundle can.
+    package func reopen() {
+        guard SystemAlerts.isAvailable else { return }
+        Task {
+            await finishBeforeQuit()
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.createsNewApplicationInstance = true
+            configuration.allowsRunningApplicationSubstitution = false
+            configuration.environment = ProcessInfo.processInfo.environment
+            _ = try? await NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration)
+            NSApplication.shared.terminate(nil)
+        }
+    }
+
+    package func finishOnboarding() {
+        defaults.set(true, forKey: Onboarding.doneKey)
+        defaults.removeObject(forKey: Onboarding.stepKey)
+        onboardingStep = .welcome
+        onOnboardingFinished?()
+    }
+
+    /// From Preferences: the first-run window again, from its first page.
+    package func showWelcome() {
+        setOnboardingStep(.welcome)
+        onShowWelcome?()
     }
 
     func openScreenRecordingSettings() {

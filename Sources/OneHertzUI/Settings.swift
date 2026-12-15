@@ -208,6 +208,7 @@ package struct MenuSettings: Equatable, Sendable {
 
     package static let speedTitle = "Speed"
     package static let appearanceTitle = "Appearance"
+    package static let welcomeTitle = "Show Welcome…"
     package static let loginTitle = "Open at Login"
     package static let loginApprovalTitle = "Open at Login (allow in System Settings)"
     package static let automaticTitle = "Check for Updates Automatically"
@@ -322,6 +323,10 @@ struct PreferencesPane: View {
             }
             .toggleStyle(.checkbox)
             .font(.callout)
+            Button(MenuSettings.welcomeTitle) { actions.showWelcome() }
+                .buttonStyle(.borderless)
+                .font(.callout)
+                .help("What OneHertz does, its permissions, appearance and where it shows")
             Spacer(minLength: 0)
             if let update {
                 UpdateStatusView(update: update, actions: actions.update)
@@ -343,7 +348,7 @@ struct PreferencesPane: View {
     }
 
     static func labels(update: UpdateState?, settings: MenuSettings, bindsShortcuts: Bool = true) -> [String] {
-        var lines = ["title: Preferences; button: Done"] + settings.labels
+        var lines = ["title: Preferences; button: Done"] + settings.labels + ["button: \(MenuSettings.welcomeTitle)"]
         if let update { lines += update.labels }
         lines += ["text: OneHertz \(OneHertz.version)", "button: Quit OneHertz\(bindsShortcuts ? " (⌘Q)" : "")"]
         return lines

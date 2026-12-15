@@ -91,7 +91,7 @@ struct ControlSurface: ViewModifier {
         case .standard: isOn ? Palette.well : Palette.control
         case .quiet: isOn || isPressed ? Palette.wellOn : Palette.well
         case .bare: isOn || isPressed ? Palette.well : .clear
-        case .record: .primary
+        case .record: Palette.recordFill
         case .stop: .red
         case .attention: .orange
         }
@@ -191,13 +191,16 @@ extension View {
         menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
     }
 
-    /// A capsule on a heading: the One Video button and the videos menu.
+    /// A capsule on a heading: the One Video button and the videos menu. It lies on a
+    /// day's surface, which is content, so it is the family's standard fill and hairline
+    /// and not glass.
     func capsuleControl(iconOnly: Bool = false) -> some View {
         font(.paneFont(11, .medium))
             .foregroundStyle(.primary.opacity(0.85))
             .padding(.horizontal, iconOnly ? 7 : 9)
             .padding(.vertical, 3)
-            .chrome(in: Capsule(), interactive: true)
+            .background(Capsule().fill(Palette.control))
+            .overlay(Capsule().strokeBorder(Palette.controlEdge))
             .contentShape(Capsule())
             .fixedSize()
     }
@@ -239,19 +242,37 @@ struct SegmentedControl<Value: Hashable>: View {
     var fills = false
     let choose: @MainActor (Value) -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         HStack(spacing: 2) {
-            ForEach(items.indices, id: \.self) { segment(items[$0]) }
+            ForEach(items.indices, id: \.self) { index in
+                segment(items[index]).anchorPreference(key: SegmentBounds.self, value: .bounds) { [index: $0] }
+            }
+        }
+        // One mark behind the segments, placed by the chosen segment's bounds, so a new
+        // choice moves it there; a fill per segment could only go and come.
+        .backgroundPreferenceValue(SegmentBounds.self) { bounds in
+            GeometryReader { proxy in
+                if let index = items.firstIndex(where: { $0.value == selection }), let anchor = bounds[index] {
+                    let rect = proxy[anchor]
+                    RoundedRectangle(cornerRadius: ControlMetrics.segmentRadius, style: .continuous)
+                        .fill(Palette.wellSelection)
+                        .shadow(color: .black.opacity(0.12), radius: 1, y: 0.5)
+                        .frame(width: rect.width, height: rect.height)
+                        .offset(x: rect.minX, y: rect.minY)
+                }
+            }
         }
         .padding(2)
         .background(ControlMetrics.shape.fill(Palette.well))
+        .animation(Motion.segment(reduceMotion: reduceMotion), value: selection)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
     }
 
     private func segment(_ item: Item) -> some View {
         let isOn = item.value == selection
-        let shape = RoundedRectangle(cornerRadius: ControlMetrics.segmentRadius, style: .continuous)
         return Button { choose(item.value) } label: {
             HStack(spacing: 3) {
                 if let symbol = item.symbol { Image(systemName: symbol).font(.paneFont(11, .semibold)) }
@@ -263,9 +284,6 @@ struct SegmentedControl<Value: Hashable>: View {
             .frame(minWidth: 26)
             .frame(maxWidth: fills ? .infinity : nil)
             .frame(height: ControlHeight.regular.points - 4)
-            .background(
-                shape.fill(isOn ? Palette.wellSelection : Color.clear)
-                    .shadow(color: .black.opacity(isOn ? 0.12 : 0), radius: 1, y: 0.5))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -273,6 +291,14 @@ struct SegmentedControl<Value: Hashable>: View {
         .help(item.help ?? item.title ?? "")
         .accessibilityLabel(item.help ?? item.title ?? "")
         .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
+/// Where each segment of a `SegmentedControl` is, by its place in the row.
+private struct SegmentBounds: PreferenceKey {
+    static var defaultValue: [Int: Anchor<CGRect>] { [:] }
+    static func reduce(value: inout [Int: Anchor<CGRect>], nextValue: () -> [Int: Anchor<CGRect>]) {
+        value.merge(nextValue()) { $1 }
     }
 }
 
@@ -295,4 +321,35 @@ struct SpeedSegments: View {
             },
             selection: speed, fills: fills, choose: set)
     }
+}
+
+/// An on/off switch: a capsule track, accent when on, with a white knob. Drawn here so it
+/// reads the same in a window that is not in front and offscreen, where the system's
+/// switch goes grey. `Toggle(...).toggleStyle(.paneSwitch)`.
+struct PaneSwitchStyle: ToggleStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        // The switch alone: the row it is in carries the words, which VoiceOver still reads.
+        Button { configuration.isOn.toggle() } label: {
+            Capsule()
+                .fill(configuration.isOn ? Color.accentColor : Palette.wellOn)
+                .frame(width: 32, height: 19)
+                .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+                    Circle().fill(.white)
+                        .shadow(color: .black.opacity(0.22), radius: 1, y: 0.5)
+                        .padding(2)
+                }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isOn)
+                .opacity(isEnabled ? 1 : 0.5)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label } }
+    }
+}
+
+extension ToggleStyle where Self == PaneSwitchStyle {
+    static var paneSwitch: PaneSwitchStyle { PaneSwitchStyle() }
 }

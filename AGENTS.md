@@ -362,10 +362,13 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   `UpdateState` as the menu, plus `WorkspaceSelection`, `WorkspaceLayout`, `ClipPlayback`),
   which lays out the header, the library panel, the centre and the inspector
   (`ClipInspector`, with `InspectorPlayer`). The header is the toolbar (`WorkspaceToolbar`:
-  sidebar and inspector toggles, the filter field, sort, Show in Finder) and the capture
+  the sidebar toggle, the title, Show in Finder and the inspector toggle) and the capture
   controls (`WorkspaceStrip`), which are in every window whatever is hidden: Record / Stop
   Capture, Pause, the display's name, the state, the recording's clock, today's total and
-  "Stats & Display". From `WorkspaceMetrics.oneRowHeaderWidth` (1160) they sit in the
+  "Stats & Display". The header is about the window and the capture; what acts on the
+  clips is in `ClipsHeader`, directly over them (see "The clips header" below). From
+  `WorkspaceMetrics.oneRowHeaderWidth` (900; it was 1160 while the filter field, the sort
+  and the layout switch were in that row) they sit in the
   toolbar's row (`isInline`); under it they are a row of their own below it. The width is
   fixed, not "when it fits", because the row grows when a recording starts and the header
   must not jump then (`theCaptureControlsFitTheToolbarFromTheOneRowWidth` holds it to the
@@ -375,7 +378,65 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   the display picker and the overview (the one place the window shows the overview and
   its "Apps in front" filter rows). The button is quiet-filled (an "on" fill while open)
   and the popover is anchored to it; `showsDetails` lives in the panel, so a header that
-  moves between one row and two keeps it. The left panel is the library
+  moves between one row and two keeps it. A press of the button goes by `DetailsToggle`,
+  not by turning `showsDetails` round: macOS closes a popover as the mouse goes down
+  anywhere outside it, its own button included, and the button acts as the mouse comes
+  up, so a plain turn-round found the popover closed and opened it again, and a click on
+  the button could not close it (seen in the running app with a real click, 2026-12-15; a
+  screen-control tool's background press has no mouse going down and closed it, which is
+  why it went unseen). The popover's binding tells `DetailsToggle` when the popover goes
+  away by itself, and the one press within half a second of that opens nothing
+  (`aClickOnStatsAndDisplayClosesItsPopoverAndLeavesItClosed`). A press held longer
+  still opens it again. Seen in the running app with real clicks (the whole screen
+  handed over, the window in front, the light appearance): a click opening the popover,
+  a second closing it and it still closed two seconds on, a third opening it; a click
+  elsewhere in the window sending it away and a later click on the button opening it;
+  and a background press still opening and closing it. Not seen: a press held past
+  half a second, Escape, the button as its icon alone. What the popover holds is
+  `CaptureDetails`: 300 pt
+  wide, as tall as its content up to 780 pt and scrolling past that (its tallest state, a
+  recording with six apps, is 757 pt; at a fixed 560 the last app row was cut off). The
+  popover keeps the height it opened at (seen, the cause not found): opened with the apps
+  still being read it was 469 pt tall and cut them off after the first when they arrived,
+  in a scroll view and just the same with the content laid out plainly under a
+  `ViewThatFits` (both in the running app). So the apps arriving must not make it taller: while they are read
+  their section holds a full list's room (`OverviewStrip.appCount` rows, not drawn,
+  under the words), and a shorter list leaves room to spare
+  (`thePopoverIsAsTallWhileTheAppsAreReadAsWithAFullList`, which measures the content and
+  not a popover). Seen in the running app: the first open after a launch 644 pt tall with
+  all six apps. Two things can still outgrow an open popover and are left to its
+  scrolling: a list of under six apps that gains one when the totals are read again, and
+  a recording started while it is open, which adds the preview. It lies on a
+  solid ground of its own (`Palette.popover`, as the popover's
+  `presentationBackground` and behind the content): a step off everything it opens over,
+  darker than a day's surface and the canvas in light and lighter than them in dark, in
+  the header's tone (`Palette.chrome`'s values), with the three tiles white on it in
+  light (`thePopoversGroundStandsOffWhatItOpensOver`). On the inspector's fill it was one
+  level from a day's surface in light (248 against 247) and 4 darker than one in dark (36
+  against 40), and in light its tiles were 6 levels off it: the maintainer found it got
+  lost, most of all in light. The rim and the shadow round a popover are the system's. A
+  capture of the window's content alone leaves both out (a screen-control tool's
+  pictures, `screencapture -o -l`); a capture of the screen region (`screencapture -R`),
+  or of the window with its shadow (`-l` without `-o`), shows them. A hairline of the app's own
+  inside them doubled the rim and crossed the arrow's base, and the system hands the
+  content no shape to stroke (`ContainerRelativeShape` is a plain rectangle there): both
+  tried in the running app, 2026-12-15, and left out. It is content, not chrome: on the
+  system's popover material a clip's picture behind it coloured the figures. The three
+  figures are tiles; the charts and the apps lie on the ground with a hairline between
+  sections (`OverviewDetails`' `.sidebar` style); small text is the secondary colour;
+  an app row (`OverviewAppRow`) lights under the pointer and the heading beside it says
+  "Click to filter". The `stats-popover`, `-reading` and `-recording` scenes draw it. Seen
+  in the running app, light and dark, in a window not in front: the solid ground with the
+  arrow in its colour, the tiles, the charts, six apps. Seen in the light appearance: a
+  click on an app's row marking it, adding its chip under the clips header and turning
+  the Filter face blue, and a second click taking all three back. Seen on the new
+  ground, over the grid, in a window not in front (window captures, so without the
+  system's rim and shadow): in light the ground 241 against a day's surface at 247 and
+  tiles at 255, in dark 48 against 40 and tiles at 58; and over the list in light with
+  the window in front, the ground 241 on rows at 255. In captures of the screen region
+  (a trial build with these colours, in front and not) the system's rim and shadow are
+  there in both appearances. Not seen: the row
+  lighting under the pointer, the popover during a recording. The left panel is the library
   (`WorkspaceSidebar`): "All Clips", "Favorites" and "Made Videos" with their counts (`LibraryScope.fixed`),
   then a "Projects" section, one row per project (`LibraryScope.project(id)`; the scope is
   kept for the session only), then at the foot `LibraryFootprint` (the masters' and the
@@ -392,8 +453,15 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   through that heading (seen in 60 fps captures of the running app, both ways). The `workspace-sidebar-closed` and `-projects-closed` scenes draw it. It shows nothing about the capture. "Made Videos" puts
   `MadeVideosPane` in the centre in place of the clips (`WorkspaceClipsPane`): every
   session file, newest first, as `SessionRow`s, a click selecting one for
-  `SessionInspector`; the notice stays at its head; typing a filter or adding a chip goes
-  back to "All Clips" from there only (in Favorites or a project it searches within). With the inspector hidden a
+  `SessionInspector`; the notice stays at its head. It has no clips header, so no filter
+  field, sort or layout switch: none of them acts on a made video. With no field or chip
+  row to show a filter or clear it, none is in force there: the derive runs without the
+  text and the chips while the scope is Made Videos, so a video's row and its inspector
+  find every clip, and the filter is back, with its field, when the clips are
+  (`noFilterIsInForceOverTheMadeVideos`); Escape there goes to the selection, not to a
+  field or chips nothing shows (`EscapeAction.choose(filterShows:)`). ⌘F there goes back to
+  "All Clips" and puts the cursor in the field (50 ms later, once the field is drawn), and
+  so does adding a chip from the popover's app rows (in Favorites or a project a filter searches within). With the inspector hidden a
   `SelectionBar` under the clips takes the selected clip's speed, Export, Inspect and
   icons. The window opens at 1240 x 820 and its frame is autosaved as
   `OneHertzWorkspace`. Its smallest size is 440 x 560 whatever is shown, and the panels
@@ -420,28 +488,85 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   `-fit-strip` scenes draw every column wanted one point under each breakpoint, and the
   `workspace-header-*` scenes the header in one row, in two and at 440, at rest, recording
   and paused. Both bars
-  (`SelectionBar`, `SeveralClipsBar`) draw `.raisedBar()`: a rounded panel of chrome 8 pt
+  (`SelectionBar`, `SeveralClipsBar`) draw `.raisedBar()`: a rounded panel of glass 8 pt
   in from the column's sides and foot, inside the height the panel gives the bar
-  (`WorkspaceMetrics.selectionBarHeight`, 60), with filled and outlined icon buttons. The
+  (`WorkspaceMetrics.selectionBarHeight`, 60), with a shadow under it and filled and
+  outlined icon buttons. The
   bar floats: it is the centre column's bottom `safeAreaInset`, so the clips scroll on
   under it and their last row stops above it.
-  Chrome (`Chrome.swift`) is one surface, `chrome(in:)`: system glass in the running app,
-  on the header (the toolbar and the capture row as one rectangle), the sidebar (a
-  rounded panel `ChromeMetrics.panelInset` in from the window's edge, no hairline beside
-  it), the two selection bars and `capsuleControl`. Glass does not draw offscreen (under
-  `cacheDisplay` it is bare text), so the snapshot tool sets the `flatChrome` environment
-  value and the pictures show `Palette.chrome` and a hairline instead: a snapshot shows
-  where chrome is, never how the glass looks. Seen in the running app, light and dark:
-  the header, the sidebar panel, a selection bar over the clips, the One Video capsule.
-  Not chrome: the inspector (`Palette.inspector`), day surfaces, clip cards, and the
-  menu-bar panel. New chrome uses `chrome(in:)`; it calls no `glassEffect` of its own. Nothing
+  Chrome (`Chrome.swift`) comes in two kinds; content (the clips, a day's surface, the
+  inspector) is solid. The frame is `ChromeFrame`: one `NSVisualEffectView` (the system's
+  sidebar material, behind the window, following the window's active state) drawn once
+  behind the whole `WorkspacePanel`. It shows as the header (the toolbar and the capture
+  row with no line between them, one line under both) and the sidebar (to the window's
+  left and bottom edges, one line on its trailing side, as sidebars are again on macOS 27),
+  because the centre column and the inspector cover the rest with their own fills. It
+  never moves: a column that slides only covers or uncovers it. What floats is
+  `chrome(in:)`: system glass, only on the two selection bars, where the clips pass under
+  it, with `LiftShadow` behind (a shadow kept outside the bar's shape by an inverse mask,
+  and to the sides no further than the column's edge, so it never lies on the sidebar or
+  the inspector). Nothing else is glass, and `glassIsOnlyOnTheSelectionBars` holds that:
+  in 0.11.0 the header and the sidebar were each one glass surface, which with nothing
+  passing under it is a grey fill, and the Record button inside the header's glass was
+  drawn washed out, as if it were off (seen in the running app in a window that was not
+  in front, light and dark, 2026-12-15; solid on the frame in the same state). Neither
+  glass nor the material draws offscreen
+  (under `cacheDisplay` glass is bare text), so the snapshot tool sets the `flatChrome`
+  environment value and the pictures show `Palette.chrome` and a hairline instead: a
+  snapshot shows where chrome is, never how it looks. A snapshot also draws a shadow's
+  vertical offset upside down (measured on the layout switch's mark, main and this
+  change alike): judge which way a shadow falls in the running app. With the window in
+  front the frame takes colour from behind the window, so words on it keep to the text
+  colours: the accent colour on the header's Finder and "Stats & Display" labels measured
+  1.7:1 in the dark appearance with something light behind the window, and both now take
+  the control's own colour (7.1:1 and 5.6:1 measured with something dark behind; about
+  4.2:1 worked out, not measured, for the light case). Seen in the running app, light
+  and dark, with the window in front and not: the header and the sidebar as one surface,
+  the Record button solid, the sidebar's line, a selection bar's glass with the clips
+  passing under it and its shadow ending at the column's edge, the capsules. Seen in one
+  appearance: the list layout under the bar, Made Videos, the "Stats & Display" popover,
+  Preferences, the sidebar hidden. Not seen: a column in the middle of its slide over the
+  frame, Reduce Transparency, the two labels with something light behind the window
+  after the change.
+  Not chrome: the inspector (`Palette.inspector`), day surfaces, clip cards,
+  `capsuleControl` (it lies on a day's surface) and the menu-bar panel. New floating
+  chrome uses `chrome(in:)`; it calls no `glassEffect` of its own.
+  The clips header (`ClipsHeader`, 44 pt, the first row of `WorkspaceClipsPane`): what is
+  listed ("CLIPS", a project's name or "FAVORITES", then the count and size) and, beside
+  it, everything that acts on the list, in the order a person narrows and then arranges:
+  the filter field (⌘F; the binding is still the toolbar's hidden button, so it works
+  whatever the centre shows), the "Filter" menu of chips, the sort, the "View" menu (grid
+  only) and the grid or list switch. The field, the sort and the switch were in the
+  window's toolbar until 2026-12-15, a row and a panel's width from the clips they change.
+  The header steps down by the centre column's width (`ClipsHeader.Fit`, read from a
+  `GeometryReader`): from `WorkspaceMetrics.clipsHeaderWordsWidth` (690) Filter, the sort
+  and View carry their words, under it they are icons with the same help; from
+  `clipsHeaderCountWidth` (550) the count and size show; the title, the field (192 pt
+  down to 120) and every control stay at 440. The default window's centre column is 700,
+  so it shows every word. Fixed widths and not a `ViewThatFits`: the
+  count changes as a person types ("63 clips" to "2 clips"), and an arrangement chosen by
+  what fits would put another field under the cursor.
+  `theClipsHeaderFitsTheWidthEachStepStartsAt` holds each step to its width under the
+  longer built-in title, "FAVORITES", with a count in the hundreds (measured under
+  "CLIPS": 652, 507 and 379 pt; "FAVORITES" is 33 more), so a built-in title is never
+  cut; a project's longer name is, with an ellipsis.
+  `theFilterTheSortAndTheLayoutAreInTheClipsHeader` holds that the toolbar lists none of
+  them; the `workspace-clips-header-words`, `-icons` and `-no-count` scenes draw the
+  steps, and `labels.txt` follows them (`ClipsHeader.labels(width:)`: no count where none
+  shows, "[an icon]" on a menu drawn as one). Seen in the running app, in a window not in
+  front: the header over the grid (with View) in the light and dark appearance, over the
+  list (no View), and at 522 pt with both side panels open (icons, no count); words typed
+  in the field narrowing the list while the field kept its place and its text, and Clear
+  Filter; Made Videos with no clips header. Not seen there: ⌘F, ⌘F from Made Videos,
+  Escape, a project's long name cut.
+  Nothing
   squeezes: the selection bar, the toolbar
   and the strip each step down through ordered arrangements in a `ViewThatFits`, widest
   first. The bar (`SelectionBar.Arrangement.ordered`) drops the metadata line, then turns
   the speed control into a menu, then Inspect and Export / Open into icons, and cuts only
   its title column with an ellipsis; its speed control takes its own width (a fixed one let
-  its segments run under the next button). The toolbar narrows the filter field, then
-  Finder and sort lose their words, then the title goes. The capture row cuts the display name,
+  its segments run under the next button). The toolbar's Finder loses its word, then the
+  title goes. The capture row cuts the display name,
   then "Stats & Display" becomes its icon, then today's total goes, then the display's
   name; Record, Pause, the state and the clock stay. `WorkspaceResponsiveTests` holds the order and
   that the narrowest step of each fits the smallest centre column; the `workspace-w440` to
@@ -468,8 +593,8 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   (`hands.seconds(.agent) > 0`). Each kind is ORed inside itself, kinds are ANDed, and
   the text field, still the substring match, is ANDed in; the row's order is apps, day,
   length, display, states, agent input. The chips sit in a row under the clips header only while
-  one is on (an × per chip, "Clear All" from two, scrolling sideways), and a "Filter" menu
-  at the header's right offers them all. Chips are kept for the session only, are part of
+  one is on (an × per chip, "Clear All" from two, scrolling sideways), and the "Filter" menu
+  beside the header's field offers them all (its face is the accent colour while any is on). Chips are kept for the session only, are part of
   the derive key (a toggle is one filter pass and no new `Base`;
   `aChipToggleMakesOneFilterPassAndNoNewBase`) and ask for every recording's context once,
   as a search does; day and length chips alone ask for none (`ClipFilters.needsContext`). A listed app that no clip had in front for a minute finds none.
@@ -481,7 +606,7 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   recording's `session.json` carries `displayName`, the display's name, for this Mac only
   (never in a share copy or a fixture). The sidebar's and inspector's visibility are kept
   in user defaults (`workspaceShowsSidebar`, `workspaceShowsInspector`); the selection is
-  not. Shortcuts: ⌘B sidebar and ⇧⌘B inspector (the toolbar toggles), ⌘F filter (the toolbar),
+  not. Shortcuts: ⌘B sidebar and ⇧⌘B inspector (the toolbar toggles), ⌘F filter (bound in the toolbar; the field is in the clips header),
   and ⌘R Record, ⌘, Preferences, Escape and ⌘Q (`WorkspacePanel`'s hidden buttons, so they
   work whatever is hidden), and ⌘1 to ⌘9 for the library's places (`LibraryScope.places`:
   All Clips, Favorites, Made Videos, then the first six projects in list order, so a
@@ -500,12 +625,23 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   where key presses enter the app, for its own window only.
   The list layout is a table (`WorkspaceClipTable`, hand-built so it draws offscreen and
   keeps the window's own clicks): a header row that stays put, then one 38 pt row for
-  every clip the filter leaves, short ones too, with no days, no fold and no made videos.
+  every clip the filter leaves, short ones too, with no days, no fold and no made videos
+  (so in the list every clip can be selected: `listsEveryClip` in the derive key, one
+  filter pass for a change of layout).
   Columns are Title (picture, headline, the orange tag), Date, Length, Size and Copies; a
   click on Date, Length or Size sorts by it and a second click turns it round (`ClipSort`
   has `shortest` and `smallest` for that), the sorted heading carrying a chevron. Columns
   go by the centre column's width (`ClipTable.Fit`): Copies from 660, Size from 560, and
   under 480 the Date is the day alone; Title and Length always stay.
+  When a side panel comes or goes the table's cells glide with its edges on the column's
+  animation: the table is a `geometryGroup`, so they are placed inside it and not each
+  from its own place in the window. A column that comes or goes with the width slides at
+  the trailing edge (`ClipTable.columnTransition`; a fade left it standing where the
+  others were moving to, text over text), and a row's title is cut for its new width at
+  once and its cell's edge uncovers or covers it (`transaction` then `clipped`: a text
+  whose width animated drew its ellipsis apart from its words). Seen in the running app
+  (60 fps window captures): the sidebar and the inspector each opened and closed over the
+  list, the "Filter" button moving with the columns.
   `WorkspaceClipTableTests` holds it; the `workspace-list` and `workspace-table-*` scenes
   draw it.
   Notes (`ClipNotes` in core: a title, favorite, one project id; a favorite is stored under the key `keeper`, its first name, so earlier notes files still read; `ProjectList`: id, name,
@@ -619,13 +755,38 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   OK), `standard` (outlined: Favorite, the bar's icons, the display and project menus),
   `quiet` (the well: Inspect, Pause, "Stats & Display", `FoldRow`), `bare` (toolbar and
   header icons, a fill only when on) and Record / Stop / Resume (`RecordButtonStyle`, one
-  style at both heights). A choice of a few is `SegmentedControl`, the grid/list switch's
+  style at both heights; Record's fill is `Palette.recordFill`, a fixed near-black in the
+  light appearance and near-white in the dark, not `Color.primary`: in the menu-bar panel
+  the label colour used as a fill drew pale grey, 195 of 255 against 35 in the window, and
+  the button looked switched off there. That panel is the system's glass and does not
+  draw a system colour as it is: darker in the light appearance and lighter in the dark
+  one (a guess from screen captures), which is right on the panel's own ground and wrong
+  on a surface of the other tone. With `.red`, Record's dot was a dark red (157, 0, 0) on
+  the near-black button in light and a pale pink (254, 212, 214) on the near-white one in
+  dark, and the preview card's green dot a dark green on its pill in light. So that dot,
+  the card's state dot and the panel's "Live" dots on a clip's picture (not the window's,
+  which the window draws as they are) are fixed colours too
+  (`Palette.recordRed`, `readyGreen`, `waitingOrange`, the system's values for a dark
+  appearance as AppKit gives them on macOS 27.2, which are not the ones from before
+  macOS 26; `theDotsOnTheRecordButtonAndTheDarkPillsAreFixedColours`): a colour with
+  values of its own is drawn as it is. Seen in the panel, light and dark, with the whole
+  screen handed over: the fixed fill flat (33 and 229) with its words readable, the
+  header's Finder icon grey, and with the fixed colours Record's dot one clear red in
+  both appearances (235, 81, 77 as captured) and the card's "Ready" dot one clear green
+  in both. Not seen there: the card's orange and red dots and the "Live" dots, which
+  need a recording, and Stop Capture's and Resume's fills, which are still the system's
+  red and orange: they lie on the panel's own ground, where the header's system green
+  was clear, but nobody has looked). A choice of a few is `SegmentedControl`, the grid/list switch's
   look (`LayoutSwitch` is one; `SpeedSegments` is the share speed in the bar and both
-  inspectors, a tick on each speed a copy exists at; Appearance in Preferences). A menu
+  inspectors, a tick on each speed a copy exists at; Appearance in Preferences). Its mark
+  is one shape behind the segments, placed by the chosen segment's bounds (an anchor
+  preference), so a new choice slides it there on `Motion.segment` (0.3 s; nothing with
+  Reduce Motion). Seen in the running app on the layout switch (60 fps window captures). A menu
   takes no button style of the app's, so its label is a `MenuFace` (the same surface, then
   `MenuChevron`, the one menu chevron) and the menu is made plain with `controlMenu()`. A
   heading or line that opens and closes leads with `DisclosureChevron` (right, turning
-  down). The One Video button and the videos menu share `capsuleControl`. The one
+  down). The One Video button and the videos menu share `capsuleControl` (the family's
+  fill and hairline in a capsule). The one
   exception is a card's share and folder `Chip`: it lies on the picture, so it is 24 pt
   with a solid fill (`Palette.controlOnPicture`). A new control uses these; it does not
   draw its own rounded rectangle.
@@ -639,7 +800,9 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   the clips header after sort ("Play at 60×"); what follows the fixed controls there steps
   down in a `ViewThatFits` and never drops the count and size: "60×", Finder as its
   icon, the CLIPS title gone (what the 584 pt panel shows), and last the summary
-  shortened to "128 · 12.34 GB" (`ClipsPane.shortened`). The preview card and the footers state no speed
+  shortened to "128 · 12.34 GB" (`ClipsPane.shortened`). Finder there is the secondary colour:
+  in that header blue says a setting is off its usual value (the sort, the speed, the
+  overview open), and Finder is no setting. The preview card and the footers state no speed
   or copy length (`SpeedLivesWithTheClipsTests`); the sidebar's footer is the masters'
   size and Quit. The display is a picker only
   when there is something to choose (idle, more than one display); otherwise
@@ -650,7 +813,10 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   newest frame (`ScreenRecorder.preview()`, every 2 s) only while recording, and is made
   only while the window or the menu-bar panel is on screen (`WindowVisibility`, from the
   window's occlusion state; a recording runs all day with both closed); at rest it is
-  a drawing of the display, never a live capture. The gear (⌘,) swaps the left pane for
+  a drawing of the display, never a live capture. The frame is an overlay on the card's
+  fixed 112 pt frame and sets no size: laid out in the card's stack, a 16:10 frame in a
+  card over 179 pt wide made the stack taller than the card, and the clock's pill was cut
+  off at the top (in half in the 300 pt popover's `stats-popover-recording` scene). The gear (⌘,) swaps the left pane for
   `PreferencesPane`: Appearance (Auto / Light / Dark, `NSApp.appearance`), Open at Login
   (`SMAppService.mainApp`, only from an app bundle), Show in Dock and Show in menu bar
   (`Presence`, kept as `showsInDock` / `showsInMenuBar`; Dock off and menu bar on unless
@@ -702,6 +868,47 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   `MenuPanel` paints `windowBackgroundColor` itself: the menu-bar panel is clear glass on
   macOS 27 and ignores `containerBackground(for: .window)`
   (`research/2026-12-01/menu-panel-opacity`).
+- First run: `OnboardingView` in a window of its own (680 x 600, fixed, only a close
+  button; `AppDelegate.showWelcome`) opens at launch in place of the workspace when
+  `Onboarding.isNeeded`: not finished before, and not someone already recording (macOS
+  allows the screen and the library holds a clip). `ONEHERTZ_ONBOARDING=1` shows it for
+  that launch whatever was done, and "Show Welcome…" in Preferences opens it again.
+  Three pages (`OnboardingStep`), from plain values in `OnboardingPanel`: what the app
+  is (`SecondsStrip`, a row of frames gaining one a second; still with Reduce Motion; then
+  three `PointCard`s: the point's symbol on a tile of the card's colour, its fact in a tag
+  ("1 Hz", "60×", "0 uploads"); a card never moves, and under the pointer its edge takes
+  the colour and its shadow deepens, eased, which is its own state),
+  the two permissions and why, then Appearance (three drawn `AppearanceTile`s), Show in
+  menu bar, Show in Dock and Open at Login, all the same settings as Preferences and
+  applied as they are pressed. Screen Recording is `ScreenAccess.resolve`: what macOS
+  said at launch, what it says now and whether it has been asked (`askedScreenAccess`
+  in user defaults; macOS shows its dialog once, so the button then opens System
+  Settings). A grant made while the app runs is `.reopen`, with "Quit & Reopen"
+  (`RecorderModel.reopen`, an app bundle only): macOS applies it to a fresh launch, and
+  the page is kept (`onboardingStep`) so the reopened app comes back to it.
+  Notifications are `NotificationAccess` from `RecordingAlerts.access()`. The window
+  reads both once a second while it shows (`checkAccess`, which sets nothing unless it
+  changed). Continue is never held back: the first recording asks again. Closing the
+  window opens the workspace; only "Open OneHertz" writes `onboardingDone`. Motion: all
+  three pages are laid out at once and the ones not shown wait a window's width to the
+  side (`pagePlace`; no hit testing, hidden from VoiceOver), so a page change is each part
+  of a page sliding by itself (`staged`, on `Motion.page`, each part `Motion.pageStagger`
+  after the one before; a leaving page goes nearly as one) and a press on the way turns
+  round from where it is. No transition is used: a removed view's transition cannot know
+  the direction. The welcome page's parts rise in once (`Arriving`; a tool's picture
+  starts arrived), a frame of the strip springs to size as it is saved, and the glow and
+  the clock's dot beat once a second. The count is the page's own state and stops on
+  another page and in a window that is not in front. None of it moves with Reduce Motion.
+  A control on a page not shown can still take keyboard focus with full keyboard access
+  on. Its switch
+  is `PaneSwitchStyle` in the control family (the system's goes grey offscreen and in a
+  window not in front). `OnboardingTests` holds the rules; the `welcome*` scenes draw
+  every page and each permission state. Seen in the running app (60 fps captures): the
+  welcome page's parts arriving at launch, the strip's beat, Continue and Back sliding the
+  pages both ways, four presses within a second ending on the right page. Not seen there:
+  an Allow (the tick springing in), Quit & Reopen, the appearance and presence changes,
+  finishing, Show Welcome…,
+  and the states before a grant, which need a Mac that has not allowed the dev build.
 - Updates: a dev build's `AppUpdater` rebuilds its checkout. A public build's
   `ReleaseUpdater` runs Sparkle 2 (pinned exactly), only when Info.plist names a feed and
   key. Automatic checks stay off until the person agrees; a background find marks the
@@ -771,7 +978,12 @@ paths replaced by placeholders, checked by `script/check_public.sh`. So:
   arrive, 2026-12-11; ⌘, was refused; those stay on
   `WorkspaceShortcutTests` unless the maintainer hands over the screen). With the whole
   screen the tool's ⌘-shortcuts reach the app, but its Escape key was seen not to: ask the
-  maintainer to press Escape. After a relaunch
+  maintainer to press Escape. The menu-bar panel cannot be opened or captured in the
+  background (the app lists only its window). With the whole screen it can: bring the
+  app forward first, move the pointer to the screen's top edge so a hidden menu bar
+  comes down, read the item's place from a capture of the bar and click it; the tool's
+  own picture of the screen leaves out the system's rim and shadow round the panel, and
+  other apps' windows. After a relaunch
   the tool's window id is stale: release its hold and capture again. A hung build ignores
   `pkill` (SIGTERM is handled on the main queue): `kill -9` only a build the agent started
   that is not recording. A test recording lands in the real library: keep it short and

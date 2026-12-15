@@ -440,6 +440,21 @@ enum Snapshots {
             view: AnyView(ProjectSheet(mode: .edit(projects[1]), confirm: { _, _ in }, cancel: {}).background(Color(nsColor: .windowBackgroundColor))),
             labels: ProjectSheet.labels(mode: .edit(projects[1]))))
 
+        // The first-run window: each page, and the permissions page in each state.
+        func welcomeScene(_ name: String, _ state: OnboardingState, settings: MenuSettings = MenuSettings()) {
+            let panel = OnboardingPanel(state: state, settings: settings, tick: 9)
+            scenes.append(Scene(name: name, view: AnyView(panel), labels: panel.labels))
+        }
+        welcomeScene("welcome", OnboardingState())
+        welcomeScene("welcome-permissions", OnboardingState(step: .permissions))
+        welcomeScene("welcome-permissions-waiting", OnboardingState(step: .permissions, screen: .waiting, notifications: .denied))
+        welcomeScene("welcome-permissions-reopen", OnboardingState(step: .permissions, screen: .reopen, notifications: .allowed))
+        welcomeScene("welcome-permissions-allowed", OnboardingState(step: .permissions, screen: .granted, notifications: .allowed))
+        welcomeScene("welcome-setup", OnboardingState(step: .setup, screen: .granted, notifications: .allowed), settings: MenuSettings(loginItem: .off))
+        welcomeScene(
+            "welcome-setup-dock", OnboardingState(step: .setup, screen: .granted, notifications: .allowed),
+            settings: MenuSettings(loginItem: .on, appearance: .dark, presence: Presence(showsInDock: true, showsInMenuBar: false)))
+
         // Several clips selected by hand: the inspector's summary and "Export as One Video",
         // the bar that stands in for it (at the smallest window too), a selection with a
         // recording in progress (left out), and the video being made.
@@ -484,6 +499,32 @@ enum Snapshots {
             workspaceScene("workspace-header-two-rows-\(name)", capture: state, width: oneRow - 1, height: 600)
             workspaceScene("workspace-header-w440-\(name)", layout: compact, capture: state, width: minimum, height: 600)
         }
+        // The clips header at the widths where it steps down: every word, the icons one point
+        // under that, and the count gone one point under the next (the sidebar hidden, so
+        // the centre column is the window less the inspector, then the window).
+        let noSidebar = WorkspaceLayout(showsSidebar: false, showsInspector: true)
+        let words = WorkspaceMetrics.clipsHeaderWordsWidth
+        workspaceScene("workspace-clips-header-words", layout: noSidebar, width: words + WorkspaceMetrics.inspectorWidth, height: 600)
+        workspaceScene("workspace-clips-header-icons", layout: noSidebar, width: words - 1 + WorkspaceMetrics.inspectorWidth, height: 600)
+        workspaceScene("workspace-clips-header-no-count", layout: compact, width: WorkspaceMetrics.clipsHeaderCountWidth - 1, height: 600)
+        // The "Stats & Display" popover's content, which is solid and so can be drawn: at
+        // rest with a display to choose and an app's filter on, while the logs are still
+        // being read, and during a recording (the preview at its head, the display fixed).
+        func popoverScene(
+            _ name: String, capture: CaptureState, apps: [SessionContext.App]?, filtered: Set<String> = [], preview: CGImage? = nil,
+            now: Date = today
+        ) {
+            let stats = UsageStats(recordings: list, now: now, calendar: .current)
+            let popover = CaptureDetails(
+                state: capture, stats: stats, apps: apps, calendar: .current, filteredApp: filtered, setFilter: { _ in }, preview: preview)
+            scenes.append(Scene(
+                name: name, view: AnyView(popover),
+                labels: CaptureDetails.labels(
+                    state: capture, stats: stats, apps: apps, calendar: .current, preview: preview != nil, filteredApp: filtered)))
+        }
+        popoverScene("stats-popover", capture: ready, apps: apps, filtered: ["Figma"])
+        popoverScene("stats-popover-reading", capture: ready, apps: nil)
+        popoverScene("stats-popover-recording", capture: recording, apps: apps, preview: preview, now: liveNow)
         return scenes
     }
 

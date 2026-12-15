@@ -353,7 +353,7 @@ struct ClipCard: View {
                 if clip.recording.isInProgress {
                     Pill {
                         HStack(spacing: 4) {
-                            Circle().fill(.red).frame(width: 6, height: 6)
+                            Circle().fill(Palette.recordRed).frame(width: 6, height: 6)
                             Text("Live")
                         }
                     }
@@ -405,7 +405,7 @@ struct ClipRow: View {
                         .controlSize(.mini)
                         .tint(.white)
                 } else if clip.recording.isInProgress {
-                    Circle().fill(.red).frame(width: 8, height: 8)
+                    Circle().fill(Palette.recordRed).frame(width: 8, height: 8)
                 } else if isHovering {
                     Color.black.opacity(0.35)
                     Image(systemName: "play.fill")

@@ -3,9 +3,10 @@ import OneHertzCore
 import SwiftUI
 
 /// The overview's details, drawn once for both hosts: the menu-bar panel's opened strip
-/// (`.panel`, as it always looked) and the workspace's sidebar and popover (`.sidebar`: the
-/// heading, three figures, the 14-day chart with its note, the hour of day and the apps).
-/// The charts (`OverviewBars`, `OverviewApps`) are the same views in both.
+/// (`.panel`, as it always looked) and the window's "Stats & Display" popover (`.sidebar`,
+/// named for where it first was: the heading, three figures, the 14-day chart with its
+/// note, the hour of day and the apps). The charts (`OverviewBars`, `OverviewApps`) are the
+/// same views in both.
 struct OverviewDetails: View, Equatable {
     enum Style { case panel, sidebar }
 
@@ -31,6 +32,8 @@ struct OverviewDetails: View, Equatable {
     static let activityTitle = "Activity (\(UsageStats.dayCount) days)"
     static let timeOfDayTitle = "Time of day"
     static let appsTitle = "Apps in front"
+    /// Beside the apps' title where a click on a row filters the clips.
+    static let appsHint = "Click to filter"
     /// The hours the time-of-day chart names under its bars.
     static let axis = ["12A", "6A", "12P", "6P"]
 
@@ -69,34 +72,39 @@ struct OverviewDetails: View, Equatable {
         }
     }
 
-    // MARK: Workspace sidebar and popover
+    // MARK: The window's popover
 
+    /// One ground, one kind of section. The three figures are tiles; the charts and the
+    /// apps lie straight on the popover's ground under their titles, a hairline between
+    /// one and the next. (The 14-day chart alone used to be in a card.) Small words are the
+    /// secondary text colour: the tertiary one works out at under 2:1 on this ground.
     private var sidebarBody: some View {
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text(OverviewStrip.title)
                         .font(.paneFont(10.5, .semibold))
                         .textCase(.uppercase)
                         .tracking(0.5)
                     Spacer(minLength: 4)
-                    Text(Self.daysLogged(stats)).font(.paneFont(10))
+                    Text(Self.daysLogged(stats)).font(.paneFont(10.5))
                 }
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
                 .lineLimit(1)
                 HStack(spacing: 6) {
                     ForEach(OverviewStrip.figures(stats), id: \.title) { figure in
-                        VStack(alignment: .leading, spacing: 1) {
+                        VStack(alignment: .leading, spacing: 2) {
                             Text(figure.title)
                                 .font(.paneFont(10))
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(.secondary)
                             Text(figure.value)
-                                .font(.paneFont(12.5, .semibold))
+                                .font(.paneFont(13, .semibold))
                                 .monospacedDigit()
                         }
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                        .padding(8)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 8)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.card))
                         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.edge))
@@ -105,25 +113,24 @@ struct OverviewDetails: View, Equatable {
                     }
                 }
             }
+            sectionLine
             VStack(alignment: .leading, spacing: 8) {
                 chartTitle(Self.activityTitle, note: Self.activityNote(stats))
                 OverviewBars(
                     values: stats.days.map(\.seconds), labels: nil,
                     help: stats.days.map { "\(OverviewStrip.dayName($0.start, calendar)): \(UsageStats.duration($0.seconds))" },
-                    highlight: Self.busiestDay(stats), height: 40, spacing: 4)
+                    highlight: Self.busiestDay(stats), height: 44, spacing: 4)
                 Text(OverviewStrip.totals(stats))
-                    .font(.paneFont(10.5))
+                    .font(.paneFont(11))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(10)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.card))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.edge))
-            VStack(alignment: .leading, spacing: 6) {
+            sectionLine
+            VStack(alignment: .leading, spacing: 8) {
                 chartTitle(Self.timeOfDayTitle, note: Self.peakText(stats))
                 OverviewBars(
                     values: stats.hours, labels: nil, help: Self.hourHelp(stats),
-                    highlight: stats.busiestHour, height: 50, spacing: 3)
+                    highlight: stats.busiestHour, height: 44, spacing: 3)
                 HStack {
                     ForEach(Array(Self.axis.enumerated()), id: \.offset) { index, name in
                         if index > 0 { Spacer(minLength: 0) }
@@ -131,21 +138,27 @@ struct OverviewDetails: View, Equatable {
                     }
                 }
                 .font(.paneFont(9.5).monospaced())
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
             }
+            sectionLine
             VStack(alignment: .leading, spacing: 8) {
-                chartTitle(Self.appsTitle, note: nil)
+                // The rows are buttons only where there is a filter to set, and say so.
+                chartTitle(Self.appsTitle, note: setFilter != nil && apps?.isEmpty == false ? Self.appsHint : nil)
                 OverviewApps(apps: apps, style: .sidebar, filteredApp: filteredApp, setFilter: setFilter)
             }
         }
     }
 
+    private var sectionLine: some View {
+        Rectangle().fill(Palette.line).frame(height: 1)
+    }
+
     private func chartTitle(_ title: String, note: String?) -> some View {
         HStack {
-            Text(title).font(.paneFont(11, .medium))
+            Text(title).font(.paneFont(11.5, .medium))
             Spacer(minLength: 4)
-            if let note { Text(note).font(.paneFont(10)).foregroundStyle(.tertiary) }
+            if let note { Text(note).font(.paneFont(10.5)).foregroundStyle(.secondary) }
         }
         .lineLimit(1)
         .minimumScaleFactor(0.85)
@@ -195,6 +208,7 @@ struct OverviewDetails: View, Equatable {
         if let apps {
             lines.append("  \(appsTitle): " + (apps.isEmpty ? OverviewStrip.noApps : apps.prefix(OverviewStrip.appCount).map { "\($0.name) \(UsageStats.duration(Double($0.seconds)))" }.joined(separator: ", ")))
             if filters {
+                if !apps.isEmpty { lines.append("    hint: \(appsHint)") }
                 lines += apps.prefix(OverviewStrip.appCount).map { app in
                     let isFiltered = filteredApp.contains(app.name)
                     return "    button: \(app.name)\(isFiltered ? " [filtering]" : "") (help: \(OverviewApps.help(app.name, isFiltered: isFiltered)))"
@@ -228,32 +242,40 @@ struct OverviewApps: View {
                 Text(OverviewStrip.noApps).font(.callout).foregroundStyle(.secondary)
             } else {
                 let most = Double(apps.first?.seconds ?? 1)
-                VStack(spacing: style == .panel ? 5 : 8) {
+                VStack(spacing: rowSpacing) {
                     ForEach(Array(apps.prefix(OverviewStrip.appCount).enumerated()), id: \.offset) { _, app in
                         switch style {
                         case .panel: panelRow(app, most: most)
                         case .sidebar:
-                            if let setFilter {
-                                let isFiltered = filteredApp.contains(app.name)
-                                Button {
-                                    setFilter(app.name)
-                                } label: {
-                                    sidebarRow(app, most: most, isFiltered: isFiltered).contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .help(Self.help(app.name, isFiltered: isFiltered))
-                                .accessibilityAddTraits(isFiltered ? .isSelected : [])
-                            } else {
-                                sidebarRow(app, most: most)
-                            }
+                            OverviewAppRow(app: app, most: most, isFiltered: filteredApp.contains(app.name), setFilter: setFilter)
                         }
                     }
                 }
             }
         } else {
-            Text(OverviewStrip.readingApps).font(.callout).foregroundStyle(.secondary)
+            let reading = Text(OverviewStrip.readingApps).font(.callout).foregroundStyle(.secondary)
+            switch style {
+            case .panel: reading
+            case .sidebar:
+                // The popover keeps the height it opened at (see `CaptureDetails`), so the
+                // rows still being read hold their room: a full list's rows, not drawn,
+                // with the words at their head. A shorter list leaves room to spare; a
+                // longer one cannot arrive.
+                // A button where the real rows are buttons, so it is their height.
+                let press: ((String) -> Void)? = setFilter == nil ? nil : { _ in }
+                VStack(spacing: rowSpacing) {
+                    ForEach(0..<OverviewStrip.appCount, id: \.self) { _ in
+                        OverviewAppRow(app: SessionContext.App(name: " ", seconds: 0), most: 1, setFilter: press)
+                    }
+                }
+                .hidden()
+                .accessibilityHidden(true)
+                .overlay(alignment: .topLeading) { reading }
+            }
         }
     }
+
+    private var rowSpacing: CGFloat { style == .panel ? 5 : 8 }
 
     private func panelRow(_ app: SessionContext.App, most: Double) -> some View {
         HStack(spacing: 8) {
@@ -274,9 +296,32 @@ struct OverviewApps: View {
         }
         .font(.callout)
     }
+}
 
-    private func sidebarRow(_ app: SessionContext.App, most: Double, isFiltered: Bool = false) -> some View {
-        VStack(spacing: 4.5) {
+/// One app in the popover's "Apps in front": its name, its time and a bar scaled to the top
+/// app. With a filter to set it is a button that toggles the app's chip: the row is marked
+/// while the chip is on, and lights under the pointer, which is the row's own state.
+struct OverviewAppRow: View {
+    let app: SessionContext.App
+    let most: Double
+    var isFiltered = false
+    var setFilter: ((String) -> Void)? = nil
+    @State private var pointerIsOver = false
+
+    var body: some View {
+        if let setFilter {
+            Button { setFilter(app.name) } label: { row.contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .onHover { pointerIsOver = $0 }
+                .help(OverviewApps.help(app.name, isFiltered: isFiltered))
+                .accessibilityAddTraits(isFiltered ? .isSelected : [])
+        } else {
+            row
+        }
+    }
+
+    private var row: some View {
+        VStack(spacing: 5) {
             HStack(spacing: 8) {
                 Text(app.name)
                     .font(.paneFont(11.5, isFiltered ? .semibold : .medium))
@@ -293,7 +338,7 @@ struct OverviewApps: View {
                 Text(UsageStats.duration(Double(app.seconds)))
                     .font(.paneFont(10.5))
                     .monospacedDigit()
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .fixedSize()
             }
@@ -309,7 +354,7 @@ struct OverviewApps: View {
         }
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isFiltered ? Palette.hover : .clear)
+                .fill(isFiltered || pointerIsOver ? Palette.hover : .clear)
                 .padding(.horizontal, -6)
                 .padding(.vertical, -4))
         .accessibilityElement(children: .combine)

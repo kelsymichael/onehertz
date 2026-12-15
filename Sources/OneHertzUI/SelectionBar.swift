@@ -228,11 +228,12 @@ struct BarInspectButton: View {
 }
 
 extension View {
-    /// The selection bar's surface: a panel of chrome that floats over the clips, in from
-    /// the column's sides and its foot, inside the height the panel gives the bar.
+    /// The selection bar's surface: a panel of glass that floats over the clips, in from
+    /// the column's sides and its foot, inside the height the panel gives the bar, with a
+    /// shadow under it.
     func raisedBar() -> some View {
         padding(.horizontal, 6)
-            .chrome(in: RoundedRectangle(cornerRadius: ChromeMetrics.panelRadius, style: .continuous))
+            .chrome(in: RoundedRectangle(cornerRadius: ChromeMetrics.panelRadius, style: .continuous), lifted: true)
             .padding(.horizontal, ChromeMetrics.panelInset)
             .padding(.bottom, ChromeMetrics.panelInset)
     }

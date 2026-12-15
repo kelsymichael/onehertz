@@ -51,6 +51,9 @@ package final class WorkspaceDerivedCache {
         var foldsShort = true
         /// What the library panel lists: Favorites narrows in the filter pass, as a chip does.
         var scope = LibraryScope.all
+        /// The list layout: its table has a row for every clip, the folded ones too, so all
+        /// of them can be selected.
+        var listsEveryClip = false
     }
 
     struct Value {
@@ -96,6 +99,7 @@ package final class WorkspaceDerivedCache {
         plain.filters = ClipFilters()
         plain.unfolded = []
         plain.scope = .all
+        plain.listsEveryClip = false
         if let base, baseKey == plain { return base }
         bases += 1
         let made = make()
@@ -122,14 +126,14 @@ package final class WorkspaceDerivedCache {
         exporting: (Recording) -> (kind: RecordingLibrary.Copy.Kind, fraction: Double)?,
         sort: ClipSort, primary: RecordingLibrary.Copy.Kind, query: String, filters: ClipFilters = ClipFilters(),
         unfolded: Set<Date>, now: Date, calendar: Calendar, drawsLivePicture: Bool, sessions: [SessionCopy] = [],
-        foldsShort: Bool = true, scope: LibraryScope = .all
+        foldsShort: Bool = true, scope: LibraryScope = .all, listsEveryClip: Bool = false
     ) -> Key {
         Key(
             recordings: recordings,
             clips: recordings.map { ClipStamp(details: details($0), export: exporting($0)) },
             sort: sort, primary: primary, query: query, filters: filters, unfolded: unfolded,
             day: calendar.startOfDay(for: now), calendar: calendar, drawsLivePicture: drawsLivePicture, sessions: sessions,
-            foldsShort: foldsShort, scope: scope)
+            foldsShort: foldsShort, scope: scope, listsEveryClip: listsEveryClip)
     }
 
     /// The cached value for `key`, or `make()`'s, kept.

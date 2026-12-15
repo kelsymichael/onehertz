@@ -50,6 +50,11 @@ import Testing
         // The title field being edited comes first, and is the only thing Escape then does.
         #expect(Action.choose(showsPreferences: true, searchFocused: true, hasChips: true, titleFocused: true) == .titleField)
         #expect(Action.choose(showsPreferences: false, searchFocused: false, titleFocused: true) == .titleField)
+        // Over the made videos no field or chip shows: Escape clears nothing a person cannot
+        // see, whatever is still on or still counts as focused. Preferences still close.
+        #expect(Action.choose(showsPreferences: false, searchFocused: false, hasChips: true, filterShows: false) == .clearSelection)
+        #expect(Action.choose(showsPreferences: false, searchFocused: true, hasChips: true, filterShows: false) == .clearSelection)
+        #expect(Action.choose(showsPreferences: true, searchFocused: true, hasChips: true, filterShows: false) == .closePreferences)
     }
 
     /// A key runs what was set last, whichever pass the button that sent it was made in.

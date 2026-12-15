@@ -26,6 +26,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// notch or Bartender can hide a new item), from the window button in the menu-bar
     /// panel, and when something needs a look. Its size and place are kept between launches.
     private var window: NSWindow?
+    /// The first-run window: what the app is, its permissions, appearance and where it
+    /// shows. Finishing or closing it opens the workspace.
+    private var welcome: NSWindow?
+    private var welcomeObserver: NSObjectProtocol?
     private var signals: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -33,7 +37,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // bundle); ONEHERTZ_SHOW_IN_DOCK=1 shows it for this launch without changing them.
         applyPresence()
         RecorderModel.shared.onPresenceChange = { [weak self] in self?.applyPresence() }
-        RecorderModel.shared.onAttention = { [weak self] in self?.showWindow() }
+        RecorderModel.shared.onAttention = { [weak self] in
+            // During the first run the notice waits in the workspace.
+            if self?.welcome == nil { self?.showWindow() }
+        }
         RecorderModel.shared.startReleaseUpdates()
         // Light or dark as chosen in Preferences, for the window and the menu-bar panel.
         RecorderModel.shared.applyAppearance()
@@ -45,7 +52,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             source.resume()
             return source
         }
-        showWindow()
+        RecorderModel.shared.onOnboardingFinished = { [weak self] in self?.closeWelcome() }
+        RecorderModel.shared.onShowWelcome = { [weak self] in self?.showWelcome() }
+        if RecorderModel.shared.needsOnboarding() { showWelcome() } else { showWindow() }
+    }
+
+    /// A fixed-size window with only a close button. Closing it, by its button or by
+    /// finishing, opens the workspace; only finishing marks the first run as done.
+    private func showWelcome() {
+        let welcome = self.welcome ?? {
+            let controller = NSHostingController(rootView: OnboardingView())
+            let window = NSWindow(contentViewController: controller)
+            window.title = "Welcome to OneHertz"
+            window.styleMask = [.titled, .closable, .fullSizeContentView]
+            window.titlebarAppearsTransparent = true
+            window.titleVisibility = .hidden
+            window.isMovableByWindowBackground = true
+            window.setContentSize(NSSize(width: OnboardingMetrics.width, height: OnboardingMetrics.height))
+            window.isReleasedWhenClosed = false
+            window.center()
+            welcomeObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification, object: window, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.welcome = nil
+                    self?.showWindow()
+                }
+            }
+            self.welcome = window
+            return window
+        }()
+        NSApplication.shared.activate()
+        welcome.makeKeyAndOrderFront(nil)
+    }
+
+    private func closeWelcome() {
+        // Its close opens the workspace; with no first-run window open, open it here.
+        if let welcome { welcome.close() } else { showWindow() }
     }
 
     private func applyPresence() {
@@ -55,15 +98,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard app.activationPolicy() != policy else { return }
         app.setActivationPolicy(policy)
         // Changing the policy deactivates the app; an open window stays and is brought back.
-        if let window, window.isVisible {
+        if let front = [welcome, window].compactMap({ $0 }).first(where: \.isVisible) {
             app.activate()
-            window.makeKeyAndOrderFront(nil)
+            front.makeKeyAndOrderFront(nil)
         }
     }
 
     /// Opening the app again (Finder, Spotlight, `open`) brings the window back.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        showWindow()
+        if let welcome { welcome.makeKeyAndOrderFront(nil) } else { showWindow() }
         return false
     }
 

@@ -122,6 +122,7 @@ extension MenuActions {
         actions.setAppearance = { model.appearance = $0 }
         actions.setLogsWindowTitles = { model.logsWindowTitles = $0 }
         actions.setShowsInDock = { model.setShowsInDock($0) }
+        actions.showWelcome = { model.showWelcome() }
         actions.setShowsInMenuBar = { model.setShowsInMenuBar($0) }
         actions.setLayout = { model.clipLayout = $0 }
         actions.setSort = { model.clipSort = $0 }
@@ -171,6 +172,7 @@ package struct MenuActions {
     package var setAppearance: @MainActor (AppearanceChoice) -> Void = { _ in }
     package var setLogsWindowTitles: @MainActor (Bool) -> Void = { _ in }
     package var setShowsInDock: @MainActor (Bool) -> Void = { _ in }
+    package var showWelcome: @MainActor () -> Void = {}
     package var setShowsInMenuBar: @MainActor (Bool) -> Void = { _ in }
     package var setLayout: @MainActor (ClipLayout) -> Void = { _ in }
     package var setSort: @MainActor (ClipSort) -> Void = { _ in }
@@ -552,7 +554,9 @@ struct ClipsPane: View {
             }
             .buttonStyle(.borderless)
             .font(.callout.weight(.medium))
-            .foregroundStyle(Palette.length)
+            // Quiet, like the controls beside it: in this header blue says a setting is not
+            // at its usual value (the sort, the speed, the overview open), and Finder is none.
+            .foregroundStyle(.secondary)
             .help(Self.finderHelp)
         }
     }

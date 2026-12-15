@@ -4,8 +4,8 @@ import SwiftUI
 
 /// The whole workspace window as plain values and closures: the header (toolbar and capture
 /// controls, in one row when the window is wide enough, else two), the library panel, the
-/// clips by day or the made videos, the inspector, and the bar that stands in when the
-/// inspector is hidden.
+/// clips by day under their own header (the filter field, the sort, grid or list) or the
+/// made videos, the inspector, and the bar that stands in when the inspector is hidden.
 ///
 /// It owns what the window forgets at quit: the selection, the search, the clip under the
 /// pointer, the days whose short clips are opened out, and whether the sidebar shows
@@ -225,7 +225,7 @@ package struct WorkspacePanel: View {
         WorkspaceDerivedCache.key(
             recordings: recordings, details: details, exporting: exporting, sort: settings.sort, primary: primary,
             query: query, filters: filters, unfolded: unfolded, now: now, calendar: calendar, drawsLivePicture: livePicture != nil,
-            sessions: sessions, foldsShort: settings.foldsShortClips, scope: scope)
+            sessions: sessions, foldsShort: settings.foldsShortClips, scope: scope, listsEveryClip: settings.layout == .list)
     }
 
     func derived() -> Derived { derived(query: query, unfolded: unfolded, selection: selection) }
@@ -234,8 +234,12 @@ package struct WorkspacePanel: View {
     func derived(
         query: String, unfolded: Set<Date>, selection: WorkspaceSelection, filters: ClipFilters? = nil, scope: LibraryScope? = nil
     ) -> Derived {
-        let filters = filters ?? self.filters
         let scope = (scope ?? self.scope).resolved(in: projects)
+        // A filter is for clips. Over the made videos there is no field and no chip row to
+        // show one or clear it, so none is in force there: a video's row and its inspector
+        // get every clip, and the filter is back, with its field, when the clips are.
+        let query = scope == .madeVideos ? "" : query
+        let filters = scope == .madeVideos ? ClipFilters() : filters ?? self.filters
         let favoritesOnly = scope == .favorites
         let projectID = scope.projectID
         let listed = favoritesOnly ? recordings.filter { $0.notes?.favorite == true }
@@ -251,7 +255,7 @@ package struct WorkspacePanel: View {
             let sections = WorkspaceSearch.filter(
                 base.sections, query: query, filters: filters, startOfToday: key.day, calendar: calendar, favoritesOnly: favoritesOnly, projectID: projectID,
                 haystack: base.haystack)
-            let visible = WorkspaceSearch.visible(sections, unfolded: unfolded)
+            let visible = WorkspaceSearch.visible(sections, unfolded: unfolded, everyClip: key.listsEveryClip)
             return WorkspaceDerivedCache.Value(
                 sections: sections, visible: visible,
                 summary: WorkspaceSearch.summary(visibleCount: visible.count, recordings: listed, query: query, filters: filters),
@@ -362,18 +366,18 @@ package struct WorkspacePanel: View {
         // `WorkspaceKeys`), so the action only names its key and this pass answers it.
         keys.handle = { press($0) }
         return VStack(spacing: 0) {
-            // The header is one surface of chrome, the toolbar and the capture controls on it.
+            // The header is one bar on the window's frame (`ChromeFrame`, behind everything):
+            // the toolbar and the capture controls with no line between them, and one line
+            // under both.
             VStack(spacing: 0) {
                 WorkspaceToolbar(
-                    query: $query, searchFocus: $searchFocused, keys: keys, layout: layout, settings: settings, summary: derived.summary,
-                    actions: actions, capture: headerIsOneRow ? captureControls(stats, inline: true) : nil)
+                    keys: keys, layout: layout, summary: derived.summary, actions: actions,
+                    capture: headerIsOneRow ? captureControls(stats, inline: true) : nil)
                 if !headerIsOneRow {
-                    Rectangle().fill(Palette.line).frame(height: 1)
                     captureControls(stats, inline: false)
                         .frame(height: WorkspaceMetrics.stripHeight)
                 }
             }
-            .chrome(in: Rectangle(), edge: false)
             .overlay(alignment: .bottom) { Rectangle().fill(Palette.line).frame(height: 1) }
             .zIndex(1)
             HStack(spacing: 0) {
@@ -394,7 +398,10 @@ package struct WorkspacePanel: View {
                             footprint: footprint,
                             update: update, settings: settings, showsPreferences: showsPreferences, actions: actions,
                             choose: { choose($0) }, setShowsPreferences: { showsPreferences = $0 })
-                            .frame(width: WorkspaceMetrics.sidebarWidth)
+                            .frame(width: WorkspaceMetrics.sidebarWidth - 1)
+                        // The sidebar runs to the window's edges on the frame; one line
+                        // parts it from the clips, as one parts the inspector from them.
+                        Rectangle().fill(Palette.line).frame(width: 1)
                     }
                     .movesAsOnePiece()
                     .transition(.move(edge: .leading))
@@ -434,7 +441,9 @@ package struct WorkspacePanel: View {
         .onGeometryChange(for: CGFloat.self) { WorkspaceLayout.step(for: $0.size.width) } action: { widthStep = $0 }
         .onGeometryChange(for: Bool.self) { Self.headerIsOneRow(at: $0.size.width) } action: { headerIsOneRow = $0 }
         .background(WindowAnchor(reach: reach))
-        .background(Palette.canvas)
+        // The frame is behind the whole window: the header and the sidebar show it, and
+        // the centre column and the inspector cover it with their own fills.
+        .background(ChromeFrame())
         .environment(playing)
         .background(shortcuts)
         .environment(\.projectContext, ProjectContext(projects: projects, create: { sheet = ProjectSheetRequest(mode: .new, targets: $0) }))
@@ -509,7 +518,7 @@ package struct WorkspacePanel: View {
                 notice: notice, sections: derived.sections, isLibraryEmpty: recordings.isEmpty,
                 favoritesOnly: activeScope == .favorites, hasFavorites: favoriteCount > 0,
                 projectName: scopedProject?.name, projectIsEmpty: scopedProject.map { ProjectText.counts(recordings, in: projects)[$0.id] == nil } ?? false,
-                query: query,
+                query: $query, searchFocus: $searchFocused,
                 filters: filters, appChoices: appChoices, displayChoices: displayChoices, toggleApp: { filters.toggle(app: $0) },
                 toggleState: { filters.toggle($0) }, toggleChip: { filters.toggle($0) }, removeChip: { filters.takeOff($0) },
                 layout: settings.layout, sort: settings.sort, setSort: { actions.setSort($0) },
@@ -550,6 +559,8 @@ package struct WorkspacePanel: View {
             }
         }
         .frame(minWidth: WorkspaceMetrics.centreMinimumWidth, maxWidth: .infinity)
+        // Content is solid: nothing of the frame shows through the centre column.
+        .background(Palette.canvas)
     }
 
     /// A click on a clip, by the keys held with it: ⌘ adds or removes the clip, ⇧ selects
@@ -619,15 +630,20 @@ package struct WorkspacePanel: View {
     /// themselves); the title field being edited takes its stored text back and lets go,
     /// and nothing else; else Preferences open closes them; else a focused filter field handles it
     /// (clears the words, then the chips, then lets go); else chips clear; else the selection clears.
+    /// Where no filter shows (`filterShows` false: the made videos, which have no field and
+    /// no chip row) Escape goes past both to the selection, whatever is still on or still
+    /// counts as focused: it must not clear what a person cannot see.
     enum EscapeAction: Equatable {
         case sheet, titleField, closePreferences, filterField, clearFilters, clearSelection
 
         static func choose(
-            showsPreferences: Bool, searchFocused: Bool, hasChips: Bool = false, titleFocused: Bool = false, sheetIsUp: Bool = false
+            showsPreferences: Bool, searchFocused: Bool, hasChips: Bool = false, titleFocused: Bool = false, sheetIsUp: Bool = false,
+            filterShows: Bool = true
         ) -> EscapeAction {
             if sheetIsUp { return .sheet }
             if titleFocused { return .titleField }
             if showsPreferences { return .closePreferences }
+            guard filterShows else { return .clearSelection }
             if searchFocused { return .filterField }
             return hasChips ? .clearFilters : .clearSelection
         }
@@ -639,7 +655,18 @@ package struct WorkspacePanel: View {
         // By what is drawn, not what is wanted: a panel the width has hidden is opened.
         case .sidebar: if shown.showsSidebar { actions.setShowsSidebar(false) } else { showSidebar() }
         case .inspector: if shown.showsInspector { actions.setShowsInspector(false) } else { showInspector() }
-        case .filter: searchFocused = true
+        case .filter:
+            if activeScope == .madeVideos {
+                // The field is in the clips header: the centre goes back to the clips, and
+                // the field takes the keyboard once it has been drawn there.
+                choose(.all)
+                Task {
+                    try? await Task.sleep(for: .milliseconds(50))
+                    searchFocused = true
+                }
+            } else {
+                searchFocused = true
+            }
         case .record: if capture.canToggle { actions.toggleRecording() }
         case .preferences:
             if shown.showsSidebar {
@@ -650,7 +677,13 @@ package struct WorkspacePanel: View {
                 showsPreferences = true
             }
         case .escape:
-            switch EscapeAction.choose(showsPreferences: showsPreferences, searchFocused: searchFocused, hasChips: !filters.isEmpty, titleFocused: titleEditing, sheetIsUp: sheet != nil || removing != nil) {
+            // Over the made videos no field or chip shows and no filter is in force, so
+            // Escape goes to the selection there and the filter is still on when the clips
+            // are back.
+            let action = EscapeAction.choose(
+                showsPreferences: showsPreferences, searchFocused: searchFocused, hasChips: !filters.isEmpty, titleFocused: titleEditing,
+                sheetIsUp: sheet != nil || removing != nil, filterShows: activeScope != .madeVideos)
+            switch action {
             case .sheet: break
             case .titleField: titleHandle.revert()
             case .closePreferences: showsPreferences = false
@@ -742,7 +775,7 @@ package struct WorkspacePanel: View {
         dayChoices: [Date: Bool] = [:], unfolded: Set<Date> = [], centreWidth: CGFloat = 1000
     ) -> [String] {
         var lines = ["== toolbar"]
-        lines += WorkspaceToolbar.labels(query: query, layout: layout, settings: settings, summary: summary)
+        lines += WorkspaceToolbar.labels(layout: layout, summary: summary)
         lines.append("== capture (\(headerIsOneRow ? "in the toolbar's row" : "a row under the toolbar"))")
         lines += WorkspaceStrip.labels(state: capture, stats: stats, settings: settings, preview: preview)
         // What the popover holds, under its button.

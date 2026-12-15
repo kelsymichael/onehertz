@@ -21,6 +21,12 @@ enum Palette {
     static let lifted = adaptive(light: NSColor(srgbRed: 0.918, green: 0.922, blue: 0.937, alpha: 1), dark: NSColor(white: 0.225, alpha: 1))
     /// The inspector on the right.
     static let inspector = adaptive(light: NSColor(srgbRed: 0.973, green: 0.973, blue: 0.98, alpha: 1), dark: NSColor(white: 0.14, alpha: 1))
+    /// The "Stats & Display" popover's ground: a step off everything it opens over (a
+    /// day's surface, the canvas, the list's rows), darker than them in light and lighter
+    /// in dark, and the header's own tone (`chrome`'s values), since it hangs from the
+    /// header. With the inspector's fill it was one level from a day's surface in light
+    /// and darker than one in dark, and in light its white tiles were 6 levels off it.
+    static let popover = adaptive(light: NSColor(srgbRed: 0.945, green: 0.947, blue: 0.957, alpha: 1), dark: NSColor(white: 0.19, alpha: 1))
     /// A selected clip's ring and the fill behind a selected row.
     static let selection = Color.accentColor
     static let selectionFill = Color.accentColor.opacity(0.14)
@@ -54,6 +60,36 @@ enum Palette {
         dark: NSColor(srgbRed: 1.0, green: 0.68, blue: 0.26, alpha: 1))
     /// The same on the dark pills over a picture.
     static let lengthOnPicture = Color(red: 0.49, green: 0.827, blue: 0.988)
+    /// The Record button: the window's opposite, near black on a light window and near
+    /// white on a dark one, as fixed values. It was the label colour (`Color.primary`). In
+    /// a screenshot of the menu-bar panel a shape filled with it was a pale grey (195 of
+    /// 255 in the light appearance, against 35 in the window; 2026-12-15), so Record
+    /// looked switched off in the one place a person goes to press it. Why is a guess:
+    /// that panel is the system's glass and draws a system colour by its own rules (see
+    /// `recordRed`). A colour with its own values is drawn as it is. Seen in the panel
+    /// (screen captures of the running app, 2026-12-15): a flat 33 of 255 in the light
+    /// appearance and 229 in the dark one, the button's words readable on both.
+    static let recordFill = adaptive(light: NSColor(white: 0.13, alpha: 1), dark: NSColor(white: 0.9, alpha: 1))
+    /// The state colours where they lie on a surface that is not the window's own tone:
+    /// the Record button (the window's opposite) and the dark pills (the preview card's,
+    /// the one over a clip's picture). They are the system's red, green and orange for a
+    /// dark appearance, as fixed values (read from AppKit on macOS 27.2: 255, 66, 69;
+    /// 48, 209, 88; 255, 146, 48). The menu-bar panel does not draw a system colour
+    /// as it is: it comes out darker in the light appearance and lighter in the dark one,
+    /// which is right on the panel's own ground (the header's green dot was clear in
+    /// both) and wrong on a surface of the other tone. Seen in screen captures of the
+    /// panel, 2026-12-15: Record's dot (`.red`) was a dark red, 157, 0, 0, on the
+    /// near-black button in light and a pale pink, 254, 212, 214, on the near-white one
+    /// in dark, where the window's was a clear red (243, 80, 73); the preview card's
+    /// green dot was a dark green, 1, 109, 12, on its pill in light and clear in dark.
+    /// What the panel does to a system colour is a guess from those captures. A colour
+    /// with its own values is drawn as it is there (`recordFill`, the pill, the sketch).
+    /// Seen in the panel with these, light and dark: Record's dot one clear red in both
+    /// (235, 81, 77 as captured) and the card's green dot one clear green in both. Not
+    /// seen there: the orange, and the red on a pill, which need a recording.
+    static let recordRed = Color(red: 1, green: 66 / 255, blue: 69 / 255)
+    static let readyGreen = Color(red: 48 / 255, green: 209 / 255, blue: 88 / 255)
+    static let waitingOrange = Color(red: 1, green: 146 / 255, blue: 48 / 255)
     /// Text on the Record button: the window's own background, so the button reads as its
     /// opposite (dark on a light window, light on a dark one).
     static let onPrimary = Color(nsColor: .windowBackgroundColor)

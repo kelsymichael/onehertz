@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import SwiftUI
@@ -120,6 +121,54 @@ import Testing
         #expect(OverviewDetails.sidebarLabels(stats: stats, apps: [], calendar: calendar).last == "  Apps in front: \(OverviewStrip.noApps)")
     }
 
+    /// A popover keeps the height it opened at, so while the apps are still being read it
+    /// is as tall as with a full list of them: what arrives never needs more room.
+    @Test func thePopoverIsAsTallWhileTheAppsAreReadAsWithAFullList() {
+        func height(_ apps: [SessionContext.App]?) -> CGFloat {
+            let popover = CaptureDetails(
+                state: CaptureState(phase: .ready, display: display), stats: stats, apps: apps, calendar: calendar,
+                setFilter: { _ in })
+            return NSHostingView(rootView: popover).fittingSize.height
+        }
+        let full = (1...OverviewStrip.appCount).map { SessionContext.App(name: "App \($0)", seconds: 6000 / $0) }
+        let reading = height(nil)
+        #expect(reading >= height(full), "the list that arrives fits the height the popover opened at")
+        #expect(reading - height(full) < 1, "and no room is held beyond a full list's")
+        #expect(reading > height(Array(full.prefix(2))))
+        #expect(reading <= CaptureDetails.maximumHeight)
+    }
+
+    /// The popover opens over a day's surface, the canvas and the list's rows, so its
+    /// ground is a step off each of them, darker in the light appearance and lighter in
+    /// the dark, and its tiles are a step off the ground. On the inspector's fill it was
+    /// one level from a day's surface in light and darker than one in dark, and in light
+    /// its white tiles were 6 levels off it: it got lost, most of all in light.
+    @Test func thePopoversGroundStandsOffWhatItOpensOver() {
+        for (name, isDark) in [(NSAppearance.Name.aqua, false), (.darkAqua, true)] {
+            let ground = level(CaptureDetails.ground, in: name)
+            for (behind, what) in [(Palette.strip, "a day's surface"), (Palette.canvas, "the canvas")] {
+                let step = ground - level(behind, in: name)
+                #expect(isDark ? step >= 6 : step <= -5, "\(name.rawValue), \(what): \(step)")
+            }
+            let tile = level(Palette.card, over: CaptureDetails.ground, in: name) - ground
+            #expect(tile >= 9, "\(name.rawValue), a tile: \(tile)")
+        }
+    }
+
+    /// A colour's level in an appearance: the mean of its sRGB red, green and blue, 0 to
+    /// 255, laid over `ground` when it is see-through.
+    private func level(_ colour: Color, over ground: Color? = nil, in name: NSAppearance.Name) -> Double {
+        var mean = 0.0
+        var alpha = 1.0
+        NSAppearance(named: name)?.performAsCurrentDrawingAppearance {
+            guard let resolved = NSColor(colour).usingColorSpace(.sRGB) else { return }
+            mean = Double(resolved.redComponent + resolved.greenComponent + resolved.blueComponent) / 3 * 255
+            alpha = Double(resolved.alphaComponent)
+        }
+        guard let ground, alpha < 1 else { return mean }
+        return mean * alpha + level(ground, in: name) * (1 - alpha)
+    }
+
     @Test func theCaptureControlsNameTheStateAndTheClock() {
         let ready = WorkspaceStrip.labels(state: CaptureState(phase: .ready, display: display), stats: stats, settings: MenuSettings())
         #expect(ready.first?.hasPrefix("button: Record (⌘R)") == true)
@@ -157,6 +206,54 @@ import Testing
         let first = OverviewDetails(stats: stats, apps: nil, calendar: calendar, style: .sidebar)
         #expect(first == OverviewDetails(stats: stats, apps: nil, calendar: calendar, style: .sidebar))
         #expect(first != OverviewDetails(stats: stats, apps: [], calendar: calendar, style: .sidebar))
+    }
+
+    /// macOS closes a popover as the mouse goes down on its own button, and the button acts
+    /// as the mouse comes up. A button that only turned the value round then opened the
+    /// popover again, so a click on "Stats & Display" could not close it.
+    @Test func aClickOnStatsAndDisplayClosesItsPopoverAndLeavesItClosed() throws {
+        let toggle = DetailsToggle()
+        // Closed and left alone: a press opens it.
+        var shows = toggle.pressed(isShown: false, now: 90)
+        #expect(shows)
+        // A real click on the button with the popover open: the mouse going down sends the
+        // popover away through its own binding, and the press that follows opens nothing.
+        toggle.popoverIsSet(false, wasShown: shows, now: 100)
+        shows = false
+        shows = toggle.pressed(isShown: shows, now: 100.12)
+        #expect(!shows)
+        // Only that one press: the next opens it, however soon.
+        shows = toggle.pressed(isShown: shows, now: 100.3)
+        #expect(shows)
+        // A press with no mouse going down first (VoiceOver, a screen-control tool) finds
+        // the popover open and closes it. The binding set after that, with nothing
+        // showing, is no dismissal, and the next press opens it.
+        shows = toggle.pressed(isShown: shows, now: 101)
+        #expect(!shows)
+        toggle.popoverIsSet(false, wasShown: shows, now: 101.2)
+        shows = toggle.pressed(isShown: shows, now: 101.3)
+        #expect(shows)
+        // Sent away by a click somewhere else or by Escape, and the button pressed once
+        // that has settled: it opens.
+        toggle.popoverIsSet(false, wasShown: shows, now: 200)
+        shows = false
+        #expect(toggle.pressed(isShown: shows, now: 200 + DetailsToggle.settles))
+        // The popover being shown through its binding is no dismissal either.
+        toggle.popoverIsSet(true, wasShown: false, now: 300)
+        #expect(!toggle.pressed(isShown: true, now: 300.1))
+        #expect(toggle.pressed(isShown: false, now: 300.2))
+        // A click takes far less than the time allowed for it.
+        #expect(DetailsToggle.settles >= 0.3 && DetailsToggle.settles <= 1)
+
+        // The strip's button goes by this and its popover's binding tells it; the plain
+        // turn-round is gone.
+        let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/OneHertzUI")
+        let strip = try String(contentsOf: folder.appendingPathComponent("WorkspaceStrip.swift"), encoding: .utf8)
+        #expect(!strip.contains("showsDetails." + "toggle()"))
+        #expect(!strip.contains("isPresented: $showsDetails"))
+        #expect(strip.contains("showsDetails = toggle.pressed(isShown: showsDetails)"))
+        #expect(strip.contains("toggle.popoverIsSet(shows, wasShown: showsDetails)"))
     }
 
     @Test func theOverviewComparesTheFilteredAppAndNotTheActionItself() {

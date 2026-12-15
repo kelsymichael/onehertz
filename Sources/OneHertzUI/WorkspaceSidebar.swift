@@ -105,9 +105,9 @@ struct WorkspaceSidebar: View {
                 }
             }
         }
+        // No surface of its own: the panel lies on the window's frame (`ChromeFrame`) and
+        // runs to the window's left and bottom edges.
         .frame(maxHeight: .infinity, alignment: .top)
-        .chrome(in: RoundedRectangle(cornerRadius: ChromeMetrics.panelRadius, style: .continuous))
-        .padding(ChromeMetrics.panelInset)
     }
 
     /// A section's heading: a button over the whole line that puts the rows under it away

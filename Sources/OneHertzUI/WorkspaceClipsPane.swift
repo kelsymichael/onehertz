@@ -2,8 +2,8 @@ import AppKit
 import OneHertzCore
 import SwiftUI
 
-/// The centre column: a notice when there is one, the "CLIPS" header, then the clips under
-/// their day headings, as a grid or a list. A click selects, a ⌘-click or ⇧-click selects
+/// The centre column: a notice when there is one, the header (`ClipsHeader`: what is listed
+/// and everything that acts on it), then the clips under their day headings, as a grid or a list. A click selects, a ⌘-click or ⇧-click selects
 /// several, a double-click plays, a click on the empty space clears the selection. Brief clips fold into one row a day, except while
 /// searching (the sections handed in already reflect that).
 struct WorkspaceClipsPane: View {
@@ -18,7 +18,9 @@ struct WorkspaceClipsPane: View {
     /// A project's scope is chosen: its name heads the list, and `projectIsEmpty` says it holds no clip.
     var projectName: String?
     var projectIsEmpty = false
-    let query: String
+    /// The filter's words and where the keyboard is: the panel's, shown and typed in the header's field.
+    @Binding var query: String
+    let searchFocus: FocusState<Bool>.Binding
     /// The chips on, and the apps the Filter menu offers.
     var filters = ClipFilters()
     var appChoices: [String] = []
@@ -101,7 +103,7 @@ struct WorkspaceClipsPane: View {
     static let chipRowHeight: CGFloat = 32
     static func removeLabel(_ chip: ClipFilters.Chip) -> String { "Remove filter \(chip.title)" }
     static let noMatchChipsText = "Nothing here matches the search and the filters together. Clear the filters to see more clips."
-    static let headerHeight: CGFloat = 35
+    static let headerHeight: CGFloat = ClipsHeader.height
     static let sidePadding: CGFloat = 16
     /// Between one day's surface and the next.
     static let dayGap: CGFloat = 10
@@ -140,24 +142,12 @@ struct WorkspaceClipsPane: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
-            Text(projectName ?? (favoritesOnly ? Self.favoritesHeading : Self.heading))
-                .textCase(.uppercase)
-                .font(.paneFont(11.5, .semibold))
-                .tracking(0.575)
-                .foregroundStyle(.secondary)
-            if let summary = WorkspaceClipText.summary(sections) {
-                Text(summary)
-                    .font(.paneFont(11.5).monospacedDigit())
-                    .foregroundStyle(.tertiary)
-            }
-            Spacer(minLength: 0)
-            // The list is a flat table with no days: nothing here applies to it.
-            if layout == .grid { viewMenu }
-            filterMenu
-        }
-        .padding(.horizontal, Self.sidePadding)
-        .frame(height: Self.headerHeight)
+        ClipsHeader(
+            title: projectName ?? (favoritesOnly ? Self.favoritesHeading : Self.heading),
+            summary: WorkspaceClipText.summary(sections), query: $query, searchFocus: searchFocus, layout: layout, sort: sort,
+            filters: filters, appChoices: appChoices, displayChoices: displayChoices, toggleApp: toggleApp, toggleState: toggleState,
+            toggleChip: toggleChip, foldsShort: foldsShort, collapsesEarlier: collapsesEarlier, showsTimeline: showsTimeline,
+            dayChoices: $dayChoices, actions: actions)
     }
 
     private var isFiltering: Bool { !query.isEmpty || !filters.isEmpty }
@@ -261,76 +251,6 @@ struct WorkspaceClipsPane: View {
         .buttonStyle(.plain)
         .accessibilityLabel(DayRows.toggleLabel(section.title ?? "", isOpen: isOpen))
         .help(isOpen ? "Fold this day into one row" : "Show this day's clips")
-    }
-
-    /// How days and short clips are drawn, in one menu before Filter, ticked when on. Its
-    /// settings are kept between launches. Changing "Collapse Earlier Days" lets go of the days the person opened or closed.
-    private var viewMenu: some View {
-        Menu {
-            // All three are about days, and a list sorted by length or size has none: say so and
-            // offer the way back, rather than three ticks that change nothing.
-            if !Self.hasDays(sort) {
-                Section(Self.noDaysTitle) {
-                    Button(Self.sortByDateTitle) { setSort(.newest) }
-                }
-            }
-            Group {
-                Toggle(Self.foldTitle, isOn: Binding(get: { foldsShort }, set: { actions.setFoldsShortClips($0) }))
-                Toggle(Self.collapseTitle, isOn: Binding(
-                    get: { collapsesEarlier },
-                    set: { DayRows.applyCollapse($0, choices: &dayChoices, set: actions.setCollapsesEarlierDays) }))
-                Toggle(Self.timelineTitle, isOn: Binding(get: { showsTimeline }, set: { actions.setShowsDayTimeline($0) }))
-            }
-            .disabled(!Self.hasDays(sort))
-        } label: {
-            MenuFace(kind: .bare, padding: 6) { ControlLabel(Self.viewTitle, symbol: "eye") }
-        }
-        .controlMenu()
-        .fixedSize()
-        .help("How days and short clips are shown")
-    }
-
-    /// Adds a chip: reachable with none on. Apps, day, length, display (only with two or more), then the states and agent input, ticked when on.
-    private var filterMenu: some View {
-        Menu {
-            Section(Self.appsTitle) {
-                if appChoices.isEmpty {
-                    Text(OverviewStrip.noApps)
-                } else {
-                    ForEach(appChoices, id: \.self) { name in
-                        Toggle(name, isOn: Binding(get: { filters.apps.contains(name) }, set: { _ in toggleApp(name) }))
-                    }
-                }
-            }
-            Section(Self.dayTitle) {
-                ForEach(ClipFilters.Day.allCases, id: \.self) { day in
-                    Toggle(day.title, isOn: Binding(get: { filters.days.contains(day) }, set: { _ in toggleChip(.day(day)) }))
-                }
-            }
-            Section(Self.lengthTitle) {
-                ForEach(ClipFilters.Length.allCases, id: \.self) { length in
-                    Toggle(length.title, isOn: Binding(get: { filters.lengths.contains(length) }, set: { _ in toggleChip(.length(length)) }))
-                }
-            }
-            if Self.showsDisplays(displayChoices) {
-                Section(Self.displayTitle) {
-                    ForEach(displayChoices, id: \.self) { name in
-                        Toggle(name, isOn: Binding(get: { filters.displays.contains(name) }, set: { _ in toggleChip(.display(name)) }))
-                    }
-                }
-            }
-            Section(Self.otherTitle) {
-                ForEach(ClipFilters.State.allCases, id: \.self) { state in
-                    Toggle(state.title, isOn: Binding(get: { filters.states.contains(state) }, set: { _ in toggleState(state) }))
-                }
-                Toggle(ClipFilters.Chip.agentTitle, isOn: Binding(get: { filters.agentInput }, set: { _ in toggleChip(.agentInput) }))
-            }
-        } label: {
-            MenuFace(kind: .bare, padding: 6) { ControlLabel(Self.filterTitle, symbol: "line.3.horizontal.decrease") }
-        }
-        .controlMenu()
-        .fixedSize()
-        .help("Show only some clips: by app, day, length, display, with a copy, not closed or with agent input")
     }
 
     /// One capsule per chip, each with a button that takes it off, then Clear All for two
@@ -476,25 +396,15 @@ struct WorkspaceClipsPane: View {
     ) -> [String] {
         var lines: [String] = []
         if let notice { lines.append("notice: \(notice.text)") }
-        lines.append("header: \((projectName ?? (favoritesOnly ? favoritesHeading : heading)).uppercased())\(WorkspaceClipText.summary(sections).map { " · \($0)" } ?? "")")
-        if !isLibraryEmpty {
-            let apps = appChoices.isEmpty ? OverviewStrip.noApps : appChoices.map { "\($0)\(filters.apps.contains($0) ? " [on]" : "")" }.joined(separator: ", ")
-            let states = ClipFilters.State.allCases.map { "\($0.title)\(filters.states.contains($0) ? " [on]" : "")" }.joined(separator: ", ")
-            func tick(_ title: String, _ on: Bool) -> String { "\(title)\(on ? " [on]" : "")" }
-            let days = ClipFilters.Day.allCases.map { tick($0.title, filters.days.contains($0)) }.joined(separator: ", ")
-            let lengths = ClipFilters.Length.allCases.map { tick($0.title, filters.lengths.contains($0)) }.joined(separator: ", ")
-            let displays = showsDisplays(displayChoices)
-                ? "; \(displayTitle): " + displayChoices.map { tick($0, filters.displays.contains($0)) }.joined(separator: ", ") : ""
-            if layout == .grid {
-                let off = hasDays(sort) ? "" : "; all disabled: \(noDaysTitle); button: \(sortByDateTitle)"
-                lines.append("menu: \(viewTitle) (\(tick(foldTitle, foldsShort)), \(tick(collapseTitle, collapsesEarlier)), \(tick(timelineTitle, showsTimeline))\(off))")
-            }
-            lines.append("menu: \(filterTitle) (\(appsTitle): \(apps); \(dayTitle): \(days); \(lengthTitle): \(lengths)\(displays); \(states), \(tick(ClipFilters.Chip.agentTitle, filters.agentInput)))")
-            if !filters.isEmpty {
-                lines.append("chips: " + filters.chips.map { "\($0.title) ×" }.joined(separator: ", "))
-                lines += filters.chips.map { "  button: \($0.title) × (\(removeLabel($0)))" }
-                if filters.chips.count > 1 { lines.append("  button: \(clearAllTitle)") }
-            }
+        lines += ClipsHeader.labels(
+            title: projectName ?? (favoritesOnly ? favoritesHeading : heading), summary: WorkspaceClipText.summary(sections),
+            query: query, layout: layout, sort: sort, filters: filters, appChoices: appChoices, displayChoices: displayChoices,
+            isLibraryEmpty: isLibraryEmpty, foldsShort: foldsShort, collapsesEarlier: collapsesEarlier, showsTimeline: showsTimeline,
+            width: tableWidth)
+        if !isLibraryEmpty, !filters.isEmpty {
+            lines.append("chips: " + filters.chips.map { "\($0.title) ×" }.joined(separator: ", "))
+            lines += filters.chips.map { "  button: \($0.title) × (\(removeLabel($0)))" }
+            if filters.chips.count > 1 { lines.append("  button: \(clearAllTitle)") }
         }
         if sections.isEmpty, projectName != nil, projectIsEmpty {
             return lines + ["empty: \(ProjectText.emptyTitle) / \(ProjectText.emptyText)"]

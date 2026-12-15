@@ -43,6 +43,31 @@ import Testing
 
     private func clips(_ lines: [String]) -> [String] { lines.filter { $0.hasPrefix("clip: ") } }
 
+    // MARK: The list
+
+    /// The table has a row for every clip, so a folded clip is selected there like any
+    /// other: the inspector once stayed at "No Clip Selected" for every clip under a minute.
+    @Test func aClipUnderAMinuteSelectedInTheListReachesTheInspector() {
+        let short = list[1], other = list[2], long = list[0]
+        var one = WorkspaceSelection()
+        one.select(short)
+        var settings = MenuSettings()
+        settings.layout = .list
+        let table = panel(settings)
+        #expect(table.derived(query: "", unfolded: [], selection: one).selected?.recording.id == short.id)
+        #expect(table.derived(query: "", unfolded: [], selection: one).visibleIDs.count == list.count)
+        var several = one
+        several.click(other, .toggle, in: [])
+        several.click(long, .toggle, in: [])
+        #expect(table.derived(query: "", unfolded: [], selection: several).several != nil)
+        // The grid still holds the selection to what it shows: a folded clip is not there.
+        #expect(panel().derived(query: "", unfolded: [], selection: one).selected == nil)
+        // One cache across a layout change: the list's answer is not the grid's.
+        let cache = WorkspaceDerivedCache()
+        #expect(panel(cache: cache).derived(query: "", unfolded: [], selection: one).selected == nil)
+        #expect(panel(settings, cache: cache).derived(query: "", unfolded: [], selection: one).selected?.recording.id == short.id)
+    }
+
     // MARK: Days
 
     @Test func everyDayStartsOpenAndTheOptionCollapsesAllButTheFirst() {

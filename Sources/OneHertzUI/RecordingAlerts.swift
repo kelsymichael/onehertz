@@ -28,6 +28,13 @@ package protocol RecordingAlerts: AnyObject {
     func disarmPauseReminders()
     /// Tells the person now.
     func announce(title: String, body: String)
+    /// What macOS says about this app's notifications now, for the first-run window.
+    func access() async -> NotificationAccess
+}
+
+extension RecordingAlerts {
+    /// Nothing to ask unless the alerts are macOS's own.
+    package func access() async -> NotificationAccess { .unavailable }
 }
 
 /// The alarm's timing, and when to push it. Plain values, so it can be tested.
@@ -202,6 +209,18 @@ package final class SystemAlerts: NSObject, RecordingAlerts, UNUserNotificationC
         let center = UNUserNotificationCenter.current()
         if asking { _ = try? await center.requestAuthorization(options: [.alert, .sound]) }
         return shows(await center.notificationSettings().authorizationStatus)
+    }
+
+    package func access() async -> NotificationAccess {
+        await Self.access()
+    }
+
+    nonisolated private static func access() async -> NotificationAccess {
+        switch await UNUserNotificationCenter.current().notificationSettings().authorizationStatus {
+        case .notDetermined: .notAsked
+        case .denied: .denied
+        default: .allowed
+        }
     }
 
     /// Only a plain no counts as turned off. Not yet asked, or allowed quietly, is not.
