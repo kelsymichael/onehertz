@@ -158,8 +158,9 @@ them the next time you quit it. If you're recording, an update waits until you s
 while you're busy, the dot in the menu bar turns blue and the left of the window offers
 **Update to** the new version, above **Quit**.
 
-A check only asks GitHub for the newest version. See [CHANGELOG.md](CHANGELOG.md) for what
-changed.
+A check only asks GitHub for the newest version. Like any download, it shows GitHub your IP
+address, and that it came from OneHertz and which version. It sends nothing about you or
+your recordings. See [CHANGELOG.md](CHANGELOG.md) for what changed.
 
 ## Remove OneHertz
 
